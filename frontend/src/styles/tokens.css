@@ -1,0 +1,55 @@
+/* Coral tokens (Hallmark scaffold, app scope) with the brief's mode accents:
+   team = slate navy, personal = private emerald. Every colour and face lives here. */
+:root {
+  color-scheme: light;
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  /* App type scale, ratio 1.2 from a 16px body. */
+  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.2rem; --text-xl: 1.44rem; --text-2xl: 1.728rem; --text-3xl: 2.074rem;
+  --text-display-s: 1.728rem; --text-display: 2.074rem; --text-section: 1.2rem; --text-title: 1.0625rem; --text-lead: 1rem;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
+  --container: 1440px; --gutter: 32px; --gap-columns: 24px; --gap-rows: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
+  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
+
+  /* Paper, ink and seven warm neutrals between them (anchor hue 55). */
+  --color-paper: oklch(97% 0.006 55); --color-paper-2: oklch(94.5% 0.007 55); --color-paper-3: oklch(91.5% 0.009 55);
+  --color-ink: oklch(21% 0.012 38); --color-ink-2: oklch(31% 0.013 40); --color-muted: oklch(47% 0.013 45);
+  --color-rule: oklch(88% 0.009 55); --color-rule-2: oklch(81% 0.011 55);
+  --color-cotton: oklch(98.8% 0.0045 80); --color-desk: oklch(94.3% 0.008 64);
+  --color-board: oklch(22% 0.011 40); --color-board-type: oklch(96.5% 0.006 70);
+  --color-scrim: oklch(21% 0.012 38 / 0.42);
+
+  /* State colours: text on their own wash passes 4.5:1. */
+  --color-error: oklch(50% 0.18 27); --color-error-wash: oklch(96% 0.025 27);
+  --color-success: oklch(46% 0.11 150); --color-success-wash: oklch(95.5% 0.03 150);
+  --color-warn: oklch(49% 0.11 65); --color-warn-wash: oklch(96.5% 0.04 85);
+
+  /* Mode accents (brief §2): chroma inside the 0.12 to 0.22 signal band. */
+  --color-team: oklch(40% 0.12 262); --color-team-wash: oklch(95.5% 0.02 262); --color-team-line: oklch(82% 0.045 262); --color-team-focus: oklch(44% 0.18 262);
+  --color-private: oklch(45% 0.12 160); --color-private-wash: oklch(96% 0.03 160); --color-private-line: oklch(82% 0.06 160); --color-private-focus: oklch(48% 0.14 158);
+
+  --color-accent: var(--color-team); --color-accent-wash: var(--color-team-wash); --color-accent-line: var(--color-team-line);
+  --color-accent-ink: var(--color-cotton); --color-focus: var(--color-team-focus);
+
+  --shade: 32% 0.03 50; --lit: 100% 0.005 80;
+  --font-display: "Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", ui-sans-serif, system-ui, sans-serif;
+  --font-body: var(--font-display);
+  --font-outlier: "Cascadia Mono", "D2Coding", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --weight-regular: 400; --weight-medium: 500; --weight-bold: 700;
+  --radius-card: 10px; --radius-input: 6px; --radius-pill: 999px; --radius-stock: 10px; --rule-hair: 1px;
+
+  /* One shadow per surface. */
+  --shadow-card: 0 1px 2px oklch(20% 0.01 35 / 0.05);
+  --shadow-float: 0 16px 40px -16px oklch(var(--shade) / 0.42);
+  /* Coral stationery, spent only on the signature sheet and the groove control. */
+  --edge-stock: inset 0 1px 0 oklch(var(--lit) / 0.9), 0 0 0 0.5px oklch(var(--shade) / 0.24), 6px 5px 12px -7px oklch(var(--shade) / 0.32);
+  --press-groove: inset 1px 1.5px 2px oklch(var(--shade) / 0.16), inset -1px -1px 0 oklch(var(--lit) / 0.9), 0 0 0 0.5px oklch(var(--shade) / 0.2);
+  --tracking-display: -0.025em; --display-weight: var(--weight-bold);
+  --control-h: 36px; --control-h-sm: 32px; --topbar-h: 64px;
+}
+
+/* Theme block: the active workspace decides the one accent. */
+[data-mode="personal"] {
+  --color-accent: var(--color-private); --color-accent-wash: var(--color-private-wash); --color-accent-line: var(--color-private-line);
+  --color-focus: var(--color-private-focus);
+}

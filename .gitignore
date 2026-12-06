@@ -1,0 +1,23 @@
+# Runtime workspaces & AI-only hidden storage (NEVER commit)
+workspace/
+.ai_internal/
+.teamsync_auth/
+.teamsync_profiles/
+.teamsync-tmp/
+
+# Built native launcher binary (rebuild via backend/launcher/build_launcher.ps1)
+backend/launcher/*.exe
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Node / Vite build outputs & local env files
+node_modules/
+dist/
+*.local
+.env
+.env.*
