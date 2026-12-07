@@ -2,6 +2,7 @@ import { useCallback, useId, useState } from "react";
 import { CHAT_PROVIDERS, type ProviderId, type Publication } from "../api/types";
 import { ChatPanel } from "../components/ChatPanel";
 import { ConflictStrip } from "../components/ConflictRadar";
+import { LiveContextModal, type LiveTab } from "../components/LiveContextModal";
 import { FileWorkspace } from "../components/FileWorkspace";
 import { ChevronIcon, LockIcon, ShareIcon, TeamIcon } from "../components/Icons";
 import { PublishModal } from "../components/PublishModal";
@@ -110,6 +111,22 @@ export function PersonalStudio() {
  * Which team the sync status and "결과만 팀에 공유" apply to. Switching here changes the
  * team context only; the private folder and chat above stay the same and stay private.
  */
+/** §12: pre-edit check and IDE / MCP setup, reachable from the private desk too. */
+function GuardrailLauncher() {
+  const [tab, setTab] = useState<LiveTab | null>(null);
+  return (
+    <>
+      <button type="button" className="link-btn" onClick={() => setTab("check")}>
+        작업 전 사전 점검
+      </button>
+      <button type="button" className="link-btn" onClick={() => setTab("ide")}>
+        VS Code / MCP 연결
+      </button>
+      {tab ? <LiveContextModal initialTab={tab} onClose={() => setTab(null)} /> : null}
+    </>
+  );
+}
+
 function TargetTeam() {
   const { teams, teamId, setTeamId, activeTeamName, needsTeam, openTeamManager } = useApp();
   const id = useId();
@@ -131,6 +148,7 @@ function TargetTeam() {
         현재 연결 팀: <strong>{activeTeamName}</strong>
       </span>
       <span className="target-team-note">동기화 상태와 결과 공유가 이 팀에 적용됩니다.</span>
+      <GuardrailLauncher />
       {teams.teams.length > 1 ? (
         <div className="select-wrap select-sm">
           <label htmlFor={id} className="visually-hidden">

@@ -110,7 +110,7 @@ def empty_team_state() -> dict:
 
 def team_records(state: dict, publications: list[dict], timestamp: datetime, *,
                  previous: Snapshot | None = None, team_id: str = DEFAULT_TEAM,
-                 commits: list[dict] | None = None) -> dict:
+                 commits: list[dict] | None = None, wip: dict | None = None) -> dict:
     brief = catchup(state, [item["publication"] for item in publications], timestamp)
     records = {"state.json": state, "published_results.jsonl": publications, "catchup_brief.json": brief}
     if commits is None and previous is not None:
@@ -121,4 +121,8 @@ def team_records(state: dict, publications: list[dict], timestamp: datetime, *,
         brief["summary_markdown"] = "\n\n".join(filter(None, [
             brief["summary_markdown"], *radar_sections(radar, include_files=True),
         ]))
+    if wip is None and previous is not None:
+        wip = previous.optional_json("wip_leases.json")
+    if wip is not None:
+        records["wip_leases.json"] = wip
     return records

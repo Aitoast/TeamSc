@@ -7,8 +7,9 @@
 
 ## 핵심 기능 (v0.3)
 
-1. **지각/중간 합류 시 30초 상황 파악 (Instant Catch-Up)**
+1. **지각/중간 합류 시 30초 상황 파악 & 나만 보기 비공개 질문 (Instant Catch-Up)**
    - 회의나 작업에 늦게 합류해도 **Team Hub** 상단 브리핑에서 현재 팀의 결정 사항, 멤버별 공유 결과, 최근 커밋/충돌 경고, 열린 작업을 즉시 파악할 수 있습니다.
+   - Team Hub 팀 AI 채팅은 기본 **`나만 보기 (비공개 질문)`** 모드를 지원해, 늦게 합류한 팀원이 조용히 상황을 물어봐도 팀 공용방 기록을 어지럽히지 않고 본인에게만 답변합니다. (팀 전체 공유가 필요할 때만 토글 해제)
 2. **멀티 팀 생성·초대 및 팀별 완전 격리**
    - 로그인 후 새 팀을 만들거나 초대 코드/초대 링크(`TSI-XXXX-XXXX`, `/?join=...`)로 팀에 합류할 수 있습니다.
    - 팀별로 `workspace/teams/<team_id>/`와 `.ai_internal/teams/<team_id>/YYYY-MM-DD/v{N}/`가 물리적으로 분리되며, 비소속 팀 접근 시 즉시 `403`으로 차단됩니다.
@@ -19,9 +20,10 @@
 4. **구독제 CLI 1+2 하이브리드 연결 (API 키 강제 없음)**
    - **Mode 1 — 내 PC 로컬 브리지 (권장)**: 팀원 각자 PC에서 로컬 브리지(`127.0.0.1:8765`)를 켜고 페어링 코드를 입력하면, **본인 PC에 로그인된 Claude / Codex / Gemini(AGY) 구독 CLI**를 직접 호출합니다. 비공개 프롬프트와 구독 세션은 중앙 서버로 전송되지 않습니다.
    - **Mode 2 — 서버 격리 프로필 OAuth**: 브리지를 켤 수 없는 외부 PC에서는 웹 UI의 **AI 연결** 패널에서 본인 전용 서버 격리 폴더(`user_<id>/`)에 OAuth/Device Code 로그인을 연결하고 언제든 토큰을 완전 삭제할 수 있습니다.
-5. **Git 커밋 기반 충돌 방지 레이더(Conflict Radar) & 주기적 로컬 AI 동기화**
-   - 개발자가 커밋할 때(로컬 Git `post-commit` 훅 / `teamsync_sync` CLI / 웹 UI / GitHub Push Webhook) **커밋 SHA·브랜치·수정 파일·인터페이스 변경점**만 팀 AI에 반영합니다.
-   - 팀 AI가 **동일 파일/모듈 다중 수정(`high`/`medium`) 충돌 경고**와 최신 인터페이스 변경 사항을 자동 정리하며, 웹 개인 AI와 로컬 PC 브리지(주기적 `.teamsync/TEAM_LIVE_CONTEXT.md` 자동 갱신)가 이를 참조해 코딩 중 충돌을 사전에 방지합니다.
+5. **IDE-First 로컬 파이프라인 · Git 충돌 방지 레이더 · 표준 MCP 서버 (`teamsync-mcp`)**
+   - 로컬 VS Code에서 작업·커밋할 때 **로컬 Diff Sanitizer**(`backend/cli/sanitizer.py`)가 구현 본문과 비밀값은 제거하고 **수정 파일·공개 시그니처 변경·주의사항(Caution)**만 추출해 중앙에 전송합니다.
+   - 중앙 서버가 **WIP 선언(`GET/POST /api/team/wip`)**과 커밋 경계 정보를 교차 판단해 **작업 전 사전 점검(`POST /api/team/advisories/check`)**과 충돌 경고(`high`/`medium`)를 제공합니다.
+   - 표준 Stdio MCP 서버(`python -m backend.mcp.teamsync_mcp`)와 `PreToolUse` 훅(`hook-pre-edit`), 그리고 로컬 브리지의 `.teamsync/TEAM_LIVE_CONTEXT.md` 주기 동기화를 통해 **Claude Code · Codex · Antigravity(`agy`) · Cursor**가 코딩 시작 전 중앙 최신 주의사항을 자동으로 파악해 충돌을 사전에 방지합니다.
 6. **단일 포트 통합 서빙 & Docker 배포 지원**
    - FastAPI가 빌드된 프론트엔드(`frontend/dist/`)와 `/api/*`를 포트 1개(`:8000`)로 통합 서빙하며, 멀티스테이지 [Dockerfile](./Dockerfile)로 바로 컨테이너 배포가 가능합니다.
 
@@ -138,10 +140,19 @@ powershell -ExecutionPolicy Bypass -File backend\bridge\start_local_bridge.ps1
 1. 터미널에 출력되는 페어링 코드(`TSB-XXXX-XXXX`)를 브라우저 상단 **AI 연결 → 내 PC 로컬 브리지**에 입력합니다.
 2. Personal Studio의 AI 대화와 결과 요약(Publish)이 **본인 PC의 구독 CLI로 직접 실행**되며, `.teamsync/TEAM_LIVE_CONTEXT.md`가 주기적으로 갱신되어 로컬 코딩 AI(`claude`, `codex`, `agy`)도 충돌 위험 파일과 인터페이스 변경점을 참조할 수 있습니다.
 
-### 2. 로컬 Git 커밋 자동 연동 (`post-commit` 훅 / CLI)
+### 2. VS Code / 로컬 AI 파이프라인 연결 (표준 MCP · 사전 점검 훅 · Git 훅)
 
 ```powershell
-# 현재 HEAD 커밋 핵심 정보(SHA·브랜치·수정 파일)를 팀 충돌 레이더에 전송
+# MCP 설정 JSON(Claude Code / Codex / Antigravity / Cursor) + PreToolUse 훅 스니펫 출력
+powershell -ExecutionPolicy Bypass -File backend\cli\install_ide_pipeline.ps1 -Server http://127.0.0.1:8000 -Team default -User jsh
+
+# 작업 시작 전 내 수정 영역(WIP) & 주의사항 선언
+python -m backend.cli.teamsync_sync declare-wip --server http://127.0.0.1:8000 --team default --user jsh --files backend/app/auth.py --caution "응답 스키마 호환 유지 필요"
+
+# 파일 편집 전 중앙 Arbiter 사전 충돌·주의사항 점검
+python -m backend.cli.teamsync_sync check-before-edit --server http://127.0.0.1:8000 --team default --user jsh --files backend/app/auth.py
+
+# 현재 HEAD 커밋의 핵심 구현 본문은 제외하고 시그니처/경계 정보만 정제해 팀에 전송
 python -m backend.cli.teamsync_sync push-commit --server http://127.0.0.1:8000 --team default --user jsh
 
 # 팀 최신 라이브 컨텍스트를 60초마다 로컬 파일로 동기화
@@ -150,6 +161,8 @@ python -m backend.cli.teamsync_sync pull-context --server http://127.0.0.1:8000 
 # (선택) 로컬 저장소에 비차단 post-commit 훅 자동 설치
 powershell -ExecutionPolicy Bypass -File backend\cli\install_git_hook.ps1 -Server http://127.0.0.1:8000 -Team default -User jsh
 ```
+
+웹 UI의 **Team Hub → 로컬 AI 컨텍스트 → `VS Code / MCP 연결`** 탭에서도 현재 서버 주소와 팀 ID가 채워진 MCP 설정 JSON과 `PreToolUse` 훅 설정을 원클릭으로 복사할 수 있습니다.
 
 ### 3. 서버 격리 프로필 OAuth (외부 PC / 브라우저 전용)
 1. 상단 **로그인**으로 본인 계정에 로그인합니다. (운영 배포 시 `TEAMSYNC_AUTH_MODE=strict` 권장)
@@ -206,8 +219,12 @@ TeamSc/
 │   │   ├── local_bridge.py        # 팀원 PC 루프백 CLI 브리지 + 주기적 라이브 컨텍스트 동기화
 │   │   └── start_local_bridge.ps1
 │   ├── cli/
-│   │   ├── teamsync_sync.py       # push-commit / pull-context (--watch) 개발자 동기화 CLI
-│   │   └── install_git_hook.ps1   # 비차단 .git/hooks/post-commit 설치 스크립트
+│   │   ├── sanitizer.py           # 구현 본문·비밀값 제외, 공개 시그니처·주의사항만 추출하는 로컬 정제기
+│   │   ├── teamsync_sync.py       # push-commit / pull-context / declare-wip / check-before-edit / hook-pre-edit CLI
+│   │   ├── install_git_hook.ps1   # 비차단 .git/hooks/post-commit 설치 스크립트
+│   │   └── install_ide_pipeline.ps1 # VS Code / Claude / Codex / AGY / Cursor MCP & 훅 설정 생성기
+│   ├── mcp/
+│   │   └── teamsync_mcp.py        # 표준 Stdio MCP 서버 (check_before_edit, get_guardrails, declare_wip, report_commit_boundary)
 │   └── launcher/
 │       ├── teamsync_cli_launcher.cs # Win32 Job Object + npm shim 직접 실행 네이티브 런처
 │       └── build_launcher.ps1
@@ -230,7 +247,8 @@ TeamSc/
 - **인증**: `GET /api/auth/me`, `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`
 - **멀티 팀 & 초대**: `GET /api/teams`, `POST /api/teams`, `GET /api/teams/members`, `POST /api/teams/invites`, `POST /api/teams/join`
 - **팀 협업 (`X-Team-Id`)**: `GET /api/team/catchup`, `GET /api/team/feed`, `GET /api/team/files`, `GET/POST /api/team/files/content`, `GET /api/team/chat/history`, `POST /api/team/chat`
-- **커밋 동기화 & 충돌 레이더 (`X-Team-Id`)**: `POST /api/team/commits`, `GET /api/team/conflicts`, `GET /api/team/live-context`, `POST /api/team/commits/webhook`
+- **커밋 동기화 · 충돌 레이더 · IDE 사전 점검 (`X-Team-Id`)**: `POST /api/team/commits`, `GET /api/team/conflicts`, `GET /api/team/live-context`, `GET/POST /api/team/wip`, `POST /api/team/advisories/check`, `POST /api/team/commits/webhook`
+- **표준 Stdio MCP 서버 (`python -m backend.mcp.teamsync_mcp`)**: `teamsync_check_before_edit`, `teamsync_get_guardrails`, `teamsync_declare_wip`, `teamsync_report_commit_boundary`
 - **개인 작업 & 결과 발행**: `GET /api/personal/files`, `GET/POST /api/personal/files/content`, `GET /api/personal/chat/history`, `POST /api/personal/chat`, `GET /api/personal/sync-status`, `POST /api/personal/publish/preview`, `POST /api/personal/publish/confirm`
 - **서버 격리 CLI 커넥터**: `GET /api/personal/connectors`, `POST /api/personal/connectors/login/start`, `GET /api/personal/connectors/login/status`, `POST /api/personal/connectors/disconnect`
 - **로컬 PC 브리지 (`127.0.0.1:8765`)**: `GET /bridge/health`, `POST /bridge/pair/verify`, `POST /bridge/chat`, `POST /bridge/publish/distill`, `GET /bridge/sync/status`, `POST /bridge/sync/pull`

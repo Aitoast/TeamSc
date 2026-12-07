@@ -330,6 +330,18 @@ textarea.input { resize: vertical; line-height: 1.55; }
 .composer-bar { display: flex; justify-content: space-between; align-items: center; gap: var(--space-sm); flex-wrap: wrap; }
 .composer-options { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); min-inline-size: 0; flex: 1 1 auto; }
 .composer-options .check { max-inline-size: 15rem; }
+/* Team Hub audience switch: private reads in the private ink, shared in the team ink. */
+.check-audience { padding-inline: var(--space-xs); border-radius: var(--radius-pill); color: var(--color-team); font-weight: var(--weight-medium); }
+.check-audience svg { color: currentColor; }
+.check-audience[data-private] { background: var(--color-private-wash); color: var(--color-private); }
+.check-audience[data-private] input { accent-color: var(--color-private); }
+.composer-hint { font-size: var(--text-xs); color: var(--color-ink-2); }
+.composer-hint strong { color: var(--color-team); font-weight: var(--weight-bold); }
+.composer-hint[data-private] strong { color: var(--color-private); }
+.tag-private-only { border-color: var(--color-private-line); color: var(--color-private); background: var(--color-private-wash); }
+/* Private turns borrow the private ink so they never read as part of the shared room. */
+.msg-user[data-private] .msg-body { background: var(--color-private-wash); }
+.msg-assistant[data-private] .msg-body { border-inline-start-color: var(--color-private-line); }
 
 /* ---------- Files ---------- */
 
@@ -592,6 +604,43 @@ textarea.input { resize: vertical; line-height: 1.55; }
 .modal-wide { inline-size: min(880px, 100%); }
 .live-doc { max-block-size: 46dvh; overflow-y: auto; padding: var(--space-md); border: var(--rule-hair) solid var(--color-rule); border-radius: var(--radius-input); font-size: var(--text-sm); }
 .live-doc:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+/* ---------- WIP leases & pre-edit guardrails (§12) ---------- */
+
+.wip { padding-block-end: var(--space-lg); border-block-end: var(--rule-hair) solid var(--color-rule); }
+.wip-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-xs) var(--space-md); }
+.wip-head .panel-actions { flex-wrap: wrap; }
+.wip-lead { font-size: var(--text-sm); }
+.wip-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.wip-row { display: grid; gap: var(--space-2xs); padding-block: var(--space-sm); min-inline-size: 0; }
+.wip-row + .wip-row { border-block-start: var(--rule-hair) solid var(--color-rule); }
+.wip-row[data-mine] { padding-inline: var(--space-sm); border-radius: var(--radius-input); background: var(--color-accent-wash); }
+.wip-row[data-mine] + .wip-row { border-block-start: 0; }
+.wip-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xs) var(--space-sm); }
+.wip-name { font-size: var(--text-sm); font-weight: var(--weight-bold); }
+.wip-branch { font-family: var(--font-outlier); font-size: var(--text-xs); padding: 0 var(--space-xs); border-radius: var(--radius-pill); background: var(--color-cotton); color: var(--color-ink-2); }
+.wip-files { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-sm); }
+.wip-files li { display: inline-flex; align-items: center; gap: var(--space-3xs); min-inline-size: 0; }
+.wip-files svg { flex-shrink: 0; color: var(--color-muted); }
+.wip-files code { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow-wrap: anywhere; }
+.wip-overlaps { display: grid; gap: var(--space-xs); }
+.caution-list { margin: 0; padding-inline-start: var(--space-md); display: grid; gap: var(--space-3xs); font-size: var(--text-xs); color: var(--color-warn); }
+
+.check-form, .check-result, .ide-panel { display: grid; gap: var(--space-md); }
+.check-result { padding-block-start: var(--space-md); border-block-start: var(--rule-hair) solid var(--color-rule); }
+.check-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.check-verdict p { display: inline-flex; align-items: center; gap: var(--space-3xs); }
+.check-verdict time { margin-inline-start: auto; }
+
+.ide-clients { border: 0; margin: 0; padding: 0; display: grid; gap: var(--space-xs); min-inline-size: 0; }
+.segmented { display: flex; flex-wrap: wrap; gap: var(--space-3xs); padding: var(--space-3xs); border-radius: 10px; background: var(--color-paper-2); box-shadow: var(--press-groove); inline-size: fit-content; max-inline-size: 100%; }
+.segmented-item { position: relative; display: inline-flex; align-items: center; min-block-size: var(--control-h-sm); padding-inline: var(--space-sm); border-radius: 8px; font-size: var(--text-sm); color: var(--color-ink-2); cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+.segmented-item input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.segmented-item:hover { color: var(--color-ink); }
+.segmented-item[data-checked] { background: var(--color-cotton); box-shadow: var(--edge-stock); color: var(--color-accent); font-weight: var(--weight-bold); }
+.segmented-item:has(input:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.code-block { max-block-size: 18rem; overflow: auto; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-input); background: var(--color-board); color: var(--color-board-type); font-size: var(--text-xs); }
+.code-block:focus-visible, pre.live-doc:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 
 /* ---------- Account ---------- */
 

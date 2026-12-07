@@ -1,5 +1,5 @@
 /**
- * Typed API client for contracts/api_contract.md v0.4 (central server, /api/*).
+ * Typed API client for contracts/api_contract.md v0.4 + §12 (central server, /api/*).
  *
  * - Every central endpoint in the contract has exactly one method here (see ENDPOINTS).
  *   The Local PC Bridge (§8) lives in ./localBridge.ts.
@@ -17,6 +17,8 @@ import {
   TEAM_ID_PATTERN,
   USER_ID_PATTERN,
   type AuthSessionResponse,
+  type AdvisoryCheckRequest,
+  type AdvisoryCheckResponse,
   type CatchupResponse,
   type ConflictRadarResponse,
   type ConnectorDisconnectResponse,
@@ -42,6 +44,9 @@ import {
   type RegisterRequest,
   type Scope,
   type SyncStatusResponse,
+  type WipDeclareRequest,
+  type WipDeclareResponse,
+  type WipListResponse,
   type TeamCommitRequest,
   type TeamCommitResponse,
   type TeamCreateRequest,
@@ -96,6 +101,9 @@ export const ENDPOINTS = {
   teamCommitRecord: { method: "POST", path: "/api/team/commits" },
   teamConflicts: { method: "GET", path: "/api/team/conflicts" },
   teamLiveContext: { method: "GET", path: "/api/team/live-context" },
+  teamWipList: { method: "GET", path: "/api/team/wip" },
+  teamWipDeclare: { method: "POST", path: "/api/team/wip" },
+  teamAdvisoryCheck: { method: "POST", path: "/api/team/advisories/check" },
 } as const satisfies Record<string, { method: HttpMethod; path: string }>;
 
 export type EndpointKey = keyof typeof ENDPOINTS;
@@ -221,7 +229,12 @@ export function createApiClient(options: ApiClientOptions) {
       request<TeamChatHistoryResponse>("teamChatHistory", signalOnly(signal)),
     sendTeamChat: (body: TeamChatRequest) =>
       request<TeamChatResponse>("teamChat", {
-        body: { message: body.message, provider: body.provider, context_files: body.context_files },
+        body: {
+          message: body.message,
+          provider: body.provider,
+          context_files: body.context_files,
+          private_only: body.private_only,
+        },
       }),
 
     /* §4 Personal Studio */
@@ -323,6 +336,22 @@ export function createApiClient(options: ApiClientOptions) {
       }),
     getTeamConflicts: (signal?: AbortSignal) => request<ConflictRadarResponse>("teamConflicts", signalOnly(signal)),
     getTeamLiveContext: (signal?: AbortSignal) => request<LiveContextResponse>("teamLiveContext", signalOnly(signal)),
+
+    /* §12 WIP leases and the pre-edit arbiter (scoped by X-Team-Id) */
+    getTeamWip: (signal?: AbortSignal) => request<WipListResponse>("teamWipList", signalOnly(signal)),
+    declareTeamWip: (body: WipDeclareRequest) =>
+      request<WipDeclareResponse>("teamWipDeclare", {
+        body: {
+          branch: body.branch,
+          target_files: body.target_files,
+          cautions: body.cautions,
+          expires_minutes: body.expires_minutes,
+        },
+      }),
+    checkTeamAdvisories: (body: AdvisoryCheckRequest) =>
+      request<AdvisoryCheckResponse>("teamAdvisoryCheck", {
+        body: { target_files: body.target_files, branch: body.branch, intent: body.intent },
+      }),
 
     /* Scope helpers used by shared components (map 1:1 onto the methods above). */
     listFiles: (scope: Scope, signal?: AbortSignal): Promise<TeamFilesResponse | PersonalFilesResponse> =>

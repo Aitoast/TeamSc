@@ -35,6 +35,19 @@ class CommitReportRequest(BaseModel):
     provider: Provider = "mock"
 
 
+class WipRequest(BaseModel):
+    branch: str
+    target_files: list[str]
+    cautions: list[str] = Field(default_factory=list)
+    expires_minutes: int = 120
+
+
+class AdvisoryCheckRequest(BaseModel):
+    target_files: list[str]
+    branch: str = ""
+    intent: str = ""
+
+
 class LoginRequest(BaseModel):
     user_id: str = Field(pattern=USER_ID_PATTERN)
     password: str = Field(min_length=1, max_length=256)
@@ -84,6 +97,10 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1)
     provider: Provider = "mock"
     context_files: list[str] = Field(default_factory=list)
+
+
+class TeamChatRequest(ChatRequest):
+    private_only: bool = False
 
 
 class PersonalChatRequest(ChatRequest):

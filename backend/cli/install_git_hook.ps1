@@ -15,7 +15,7 @@ $syncScript = $syncScript.Replace("'", $escapedQuote)
 $scriptBody = @'
 #!/bin/sh
 # TeamSync AI post-commit hook
-[ -n "${TEAMSYNC_SYNC_TOKEN:-${TEAMSYNC_SYNC_USER:-}}" ] || exit 0
+[ -n "${TEAMSYNC_SYNC_TOKEN:-${TEAMSYNC_AUTH_TOKEN:-${TEAMSYNC_SYNC_USER:-${TEAMSYNC_USER_ID:-}}}}" ] || exit 0
 commit_sha=$(git rev-parse --verify HEAD) || exit 0
 branch=$(git symbolic-ref --quiet --short HEAD) || branch=HEAD
 "${TEAMSYNC_SYNC_PYTHON:-python}" '__TEAMSYNC_SCRIPT__' push-commit --commit-sha "$commit_sha" --branch "$branch" </dev/null >/dev/null 2>&1 &

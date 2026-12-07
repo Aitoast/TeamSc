@@ -151,11 +151,15 @@ export interface TeamChatRequest {
   message: string;
   provider: ProviderId;
   context_files: string[];
+  /** true: caller-only Q&A, nothing written to the shared room or the team snapshot. */
+  private_only: boolean;
 }
 
 export interface TeamChatResponse {
   message: TeamChatMessage;
   catchup_refreshed: boolean;
+  /** Echo of the request; absent on servers older than the private Q&A notice. */
+  private_only?: boolean;
 }
 
 /* ---------- §4 Personal Studio ---------- */
@@ -516,4 +520,70 @@ export interface LiveContextResponse {
   conflict_count: number;
   active_file_count: number;
   markdown: string;
+}
+
+/* ---------- §12 IDE-first pre-work guardrails, WIP leases & MCP ---------- */
+
+export type AdvisoryKind = "wip_overlap" | "commit_overlap" | "interface_change" | (string & {});
+export type RiskLevel = "none" | "medium" | "high" | (string & {});
+
+export interface WipLease {
+  user_id: UserId;
+  user_name: string;
+  branch: string;
+  target_files: string[];
+  cautions: string[];
+  updated_at: string;
+  expires_at: string;
+}
+
+export interface WipListResponse {
+  team_id: TeamId;
+  /** null before anyone on the team has declared WIP. */
+  updated_at: string | null;
+  leases: WipLease[];
+}
+
+export interface WipDeclareRequest {
+  branch: string;
+  /** Empty clears the caller's lease. */
+  target_files: string[];
+  cautions: string[];
+  /** The server clamps this to 5..1440. */
+  expires_minutes: number;
+}
+
+export interface Advisory {
+  id: string;
+  severity: ConflictSeverity;
+  kind: AdvisoryKind;
+  path: string;
+  authors: UserId[];
+  branches: string[];
+  summary: string;
+  cautions: string[];
+  recommendation: string;
+}
+
+export interface WipDeclareResponse {
+  /** null when the request cleared the lease. */
+  lease: WipLease | null;
+  active_leases: WipLease[];
+  overlaps: Advisory[];
+}
+
+export interface AdvisoryCheckRequest {
+  target_files: string[];
+  branch: string;
+  intent: string;
+}
+
+export interface AdvisoryCheckResponse {
+  team_id: TeamId;
+  checked_at: string;
+  risk_level: RiskLevel;
+  safe_to_proceed: boolean;
+  advisories: Advisory[];
+  relevant_interface_changes: InterfaceChange[];
+  prompt_injection_markdown: string;
 }

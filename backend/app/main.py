@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, R
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
+from .advisories import active_leases, check_advisories, declare_lease, lease_markdown, lease_overlaps, lease_state, target_paths
 from .ai_memory import Memory, catchup, empty_team_state, team_records
 from .auth import DEMO_USERS, SESSION_COOKIE, AuthStore
 from .conflicts import commit_record, conflict_radar, github_reports, identity, live_context
@@ -18,9 +19,9 @@ from .connectors import Connectors
 from .http import HumanResponse, install_errors, origins_from
 from .providers import CliAdapter, UnifiedProviderAdapter, default_adapters
 from .publish import PublishGate, add_provider, load_team
-from .schemas import (ChatRequest, CliProvider, CommitReportRequest, ConfirmRequest, ConnectorRequest, FileWrite,
+from .schemas import (AdvisoryCheckRequest, ChatRequest, CliProvider, CommitReportRequest, ConfirmRequest, ConnectorRequest, FileWrite,
                       LoginRequest, PersonalChatRequest, PreviewRequest, RegisterRequest,
-                      TeamCreateRequest, TeamInviteRequest, TeamJoinRequest)
+                      TeamChatRequest, TeamCreateRequest, TeamInviteRequest, TeamJoinRequest, WipRequest)
 from .spa import install_spa
 from .storage import DEFAULT_TEAM, Workspace, human_text, json_lines, now, read_lines, replace_files, team_slug
 from .teams import TeamStore
@@ -245,7 +246,7 @@ def create_app(data_root: Path | None = None,
             state, publications = load_team(previous)
             for report, _, _ in reports:
                 add_provider(state, report.provider)
-            records = team_records(state, publications, timestamp, team_id=team_id,
+            records = team_records(state, publications, timestamp, previous=previous, team_id=team_id,
                                    commits=list(by_identity.values()))
             memory.commit(None, timestamp, "commits", records, team_id=team_id)
             return accepted, records["conflict_radar.json"], changed
@@ -288,7 +289,53 @@ def create_app(data_root: Path | None = None,
         team_id, _ = access
         name = teams.name(team_id)
         with workspace.transaction():
-            return live_context(team_id, name, memory.latest(team_id=team_id))
+            snapshot = memory.latest(team_id=team_id)
+            result = live_context(team_id, name, snapshot)
+            section = lease_markdown(active_leases(lease_state(snapshot), now()))
+            if section:
+                result["markdown"] += "\n" + section
+            if snapshot is not None:
+                result["updated_at"] = snapshot.json("manifest.json")["created_at"]
+            return result
+
+    @team.get("/wip")
+    def team_wip(access: TeamAccess):
+        team_id, _ = access
+        with workspace.transaction():
+            state = lease_state(memory.latest(team_id=team_id))
+            return {"team_id": team_id, "updated_at": state["updated_at"], "leases": active_leases(state, now())}
+
+    @team.post("/wip")
+    def update_team_wip(access: TeamAccess, body: WipRequest):
+        team_id, user = access
+        paths = target_paths(body.target_files)
+        profile = auth.user(user)
+        with workspace.transaction():
+            timestamp = now()
+            previous = memory.latest(team_id=team_id)
+            leases = lease_state(previous)
+            active = active_leases(leases, timestamp)
+            others = [lease for lease in active if lease["user_id"] != user]
+            lease = declare_lease(body, paths, user, profile["name"] if profile else user, timestamp)
+            updated = [*others, lease] if lease is not None else others
+            if lease is not None or any(item["user_id"] == user for item in leases["leases"]):
+                state, publications = load_team(previous)
+                records = team_records(state, publications, timestamp, previous=previous, team_id=team_id,
+                                       wip={"updated_at": timestamp.isoformat(), "leases": updated})
+                if previous is not None:
+                    records["catchup_brief.json"] = previous.json("catchup_brief.json")
+                memory.commit(None, timestamp, "wip", records, team_id=team_id)
+            return {"lease": lease, "active_leases": updated, "overlaps": lease_overlaps(paths, others, user)}
+
+    @team.post("/advisories/check")
+    def team_advisory_check(access: TeamAccess, body: AdvisoryCheckRequest):
+        team_id, user = access
+        paths = target_paths(body.target_files)
+        with workspace.transaction():
+            timestamp = now()
+            snapshot = memory.latest(team_id=team_id)
+            return check_advisories(team_id, user, paths, active_leases(lease_state(snapshot), timestamp),
+                                    conflict_radar(snapshot, team_id), timestamp)
 
     @team.get("/feed")
     def team_feed(access: TeamAccess):
@@ -355,10 +402,12 @@ def create_app(data_root: Path | None = None,
                 return adapter.invoke(context, prompt, attachments)
         return adapter.invoke(context, prompt, attachments)
 
-    def chat(author: str, user: str | None, request: ChatRequest, team_id: str | None):
+    def chat(author: str, user: str | None, request: ChatRequest, team_id: str | None, *, private_only: bool = False):
         started = now()
         workspace_team = team_id if team_id is not None else DEFAULT_TEAM
-        if user is None:
+        if private_only:
+            scope = f"user:{author}"
+        elif user is None:
             scope = "team" if workspace_team == DEFAULT_TEAM else f"team:{workspace_team}"
         else:
             scope = f"user:{user}"
@@ -377,7 +426,9 @@ def create_app(data_root: Path | None = None,
                             if error.status_code != 415:
                                 raise
             context = {"operation": "team" if user is None else "personal", "scope": scope, "team_brief": brief}
-            if user is not None and team_snapshot is not None:
+            if private_only:
+                context.update({"private_only": True, "team_id": workspace_team})
+            if team_snapshot is not None:
                 radar = conflict_radar(team_snapshot, workspace_team)
                 context["conflict_radar"] = {key: value for key, value in radar.items() if key != "recent_commits"}
             if private is not None:
@@ -386,6 +437,11 @@ def create_app(data_root: Path | None = None,
                 context["last_team_sync"] = sync_refs(private).get(team_id, {})
         result = invoke(request.provider, context, request.message, attachments)
         output = result.human_output
+
+        if private_only:
+            reply = history_message(None, "assistant", "team-ai", output.summary_markdown,
+                                    request.provider, now(), False)
+            return {"message": reply, "catchup_refreshed": False, "private_only": True}
 
         with workspace.transaction():
             timestamp = now()
@@ -411,7 +467,7 @@ def create_app(data_root: Path | None = None,
                 state["open_tasks"] = list(tasks.values())
                 add_provider(state, request.provider)
                 records = team_records(state, publications, timestamp, previous=previous, team_id=workspace_team)
-                response = {"message": reply, "catchup_refreshed": True}
+                response = {"message": reply, "catchup_refreshed": True, "private_only": False}
             else:
                 private = memory.latest(user)
                 refs = sync_refs(private)
@@ -430,9 +486,11 @@ def create_app(data_root: Path | None = None,
             return response
 
     @team.post("/chat")
-    def team_chat(access: TeamAccess, request: ChatRequest):
+    def team_chat(access: TeamAccess, request: TeamChatRequest, response: Response):
         team_id, user = access
-        return chat(user, None, request, team_id)
+        if request.private_only:
+            response.headers["Cache-Control"] = "no-store"
+        return chat(user, None, request, team_id, private_only=request.private_only)
 
     @personal.post("/chat")
     def personal_chat(user: User, request: Request, body: PersonalChatRequest):

@@ -113,3 +113,33 @@ function redactDeep<T>(v: T): T {
   }
   return v;
 }
+
+/* ---------- §12 guardrail labels ---------- */
+
+export function advisoryKindLabel(kind: string): string {
+  return kind === "wip_overlap"
+    ? "작업 중 겹침"
+    : kind === "commit_overlap"
+      ? "최근 커밋 겹침"
+      : kind === "interface_change"
+        ? "인터페이스 변경"
+        : kind;
+}
+
+export function riskLevelLabel(risk: string): string {
+  return risk === "high" ? "위험 높음" : risk === "medium" ? "주의 필요" : risk === "none" ? "겹침 없음" : risk;
+}
+
+export function riskLevelTagClass(risk: string): string {
+  return risk === "high" ? "tag-risk-high" : risk === "medium" ? "tag-warn" : "tag-ok";
+}
+
+/** Lease lengths offered in the WIP form; the server clamps to 5..1440 minutes. */
+export const WIP_DURATIONS: { minutes: number; label: string }[] = [
+  { minutes: 30, label: "30분" },
+  { minutes: 60, label: "1시간" },
+  { minutes: 120, label: "2시간" },
+  { minutes: 240, label: "4시간" },
+  { minutes: 480, label: "8시간" },
+  { minutes: 1440, label: "하루" },
+];

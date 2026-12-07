@@ -20,6 +20,7 @@ from .storage import guarded_path, human_text, prepare_private_directory
 
 
 SCOPE_PATTERN = re.compile(rf"team|team:{TEAM_ID_PATTERN[1:-1]}|(?:user|publish):{USER_ID_PATTERN[1:-1]}")
+HERDR_SCOPE_PATTERN = re.compile(rf"{SCOPE_PATTERN.pattern}|team-qa:{TEAM_ID_PATTERN[1:-1]}:{USER_ID_PATTERN[1:-1]}")
 
 
 class Task(BaseModel):
@@ -143,7 +144,7 @@ def cli_profile(root: Path, scope: str, provider: str) -> Path:
 def run_command(args: list[str], cwd: str, *, stdin: str | None = None,
                 timeout: int = TIMEOUT_SECONDS, env: dict | None = None) -> str:
     child_env = (os.environ if env is None else env).copy()
-    for key in ("TEAMSYNC_GITHUB_WEBHOOK_SECRET", "TEAMSYNC_SYNC_TOKEN",
+    for key in ("TEAMSYNC_GITHUB_WEBHOOK_SECRET", "TEAMSYNC_SYNC_TOKEN", "TEAMSYNC_AUTH_TOKEN",
                 "TEAMSYNC_BRIDGE_SYNC_TOKEN", "TEAMSYNC_BRIDGE_TOKEN"):
         child_env.pop(key, None)
     try:
@@ -311,7 +312,7 @@ class HerdrAdapter(UnifiedProviderAdapter):
         except ValueError:
             return {}
         if not isinstance(values, dict) or not all(
-            SCOPE_PATTERN.fullmatch(scope)
+            HERDR_SCOPE_PATTERN.fullmatch(scope)
             and isinstance(target, str) and re.fullmatch(r"w\d+:p\d+", target)
             for scope, target in values.items()
         ) or len(set(values.values())) != len(values):
@@ -334,7 +335,11 @@ class HerdrAdapter(UnifiedProviderAdapter):
 
     def invoke(self, system_context: dict, user_prompt: str, attachments: dict[str, str]) -> ProviderResult:
         executable = self.executable()
-        target = self.targets().get(system_context["scope"])
+        scope = system_context["scope"]
+        if system_context.get("private_only"):
+            caller = scope.removeprefix("user:")
+            scope = f"team-qa:{system_context['team_id']}:{caller}"
+        target = self.targets().get(scope)
         if not executable or not target:
             raise HTTPException(503, "No dedicated Herdr pane is available for this workspace.")
         token = uuid4().hex

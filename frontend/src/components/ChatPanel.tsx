@@ -3,13 +3,14 @@ import { ApiError, errorMessage } from "../api/client";
 import { CHAT_PROVIDERS, type BridgeTurn, type ProviderId, type Scope } from "../api/types";
 import { formatTime } from "../lib/format";
 import { appendLocalChat, loadLocalChat, type LocalChatMessage } from "../lib/localChatStore";
+import { appendPrivateTeamChat, loadPrivateTeamChat } from "../lib/privateTeamChat";
 import { isPersonalProviderSelectable, isProviderSelectable, providerShortLabel } from "../lib/providers";
 import { redactInternal } from "../lib/privacy";
 import { buildRadarBrief } from "../lib/radar";
 import { buildTeamBrief } from "../lib/teamBrief";
 import { useApp, userName } from "../state/AppContext";
 import { useResource } from "../state/useResource";
-import { ChevronIcon, FileIcon, MonitorIcon, SendIcon, SyncIcon } from "./Icons";
+import { ChevronIcon, FileIcon, LockIcon, MonitorIcon, SendIcon, SyncIcon, TeamIcon } from "./Icons";
 import { Markdown } from "./Markdown";
 import { ProviderBadge } from "./ProviderBadge";
 import { EmptyState, ErrorState, Skeleton } from "./States";
@@ -25,6 +26,12 @@ interface UiMessage {
   pending?: boolean;
   /** Executed on the Local PC Bridge; stored only in this browser. */
   local?: boolean;
+  /** Team Hub '나만 보기' turn: the caller's eyes only, kept in this tab's session. */
+  privateOnly?: boolean;
+}
+
+function byTime(a: UiMessage, b: UiMessage): number {
+  return Date.parse(a.created_at) - Date.parse(b.created_at);
 }
 
 /** Previous turns handed to the local bridge so it can keep the thread. */
@@ -46,7 +53,7 @@ const TEAM_CHIPS = [
 const PERSONAL_CHIPS = ["팀에 올라온 최신 결과 기준으로 내 작업을 점검해줘", "내 초안을 팀 공유용 요약으로 다듬어줘"];
 
 export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanelProps) {
-  const { api, bridgeClient, bridge, bridgeRouteFor, syncBridgePairing, userId, users, currentUser, health, notify } =
+  const { api, bridgeClient, bridge, bridgeRouteFor, syncBridgePairing, userId, teamId, users, currentUser, health, notify } =
     useApp();
   const providers = health.data?.providers;
   const selectable = (p: ProviderId) =>
@@ -58,7 +65,10 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
     async (signal) => {
       if (isTeam) {
         const res = await api.getTeamChatHistory(signal);
-        return res.messages.map((m) => ({ ...m }));
+        const shared: UiMessage[] = res.messages.map((m) => ({ ...m }));
+        // Private Q&A never reaches the shared room; this tab holds it per user and team.
+        const mine: UiMessage[] = loadPrivateTeamChat(userId, teamId).map((m) => ({ ...m, privateOnly: true }));
+        return mine.length ? [...shared, ...mine].sort(byTime) : shared;
       }
       const res = await api.getPersonalChatHistory(signal);
       const server: UiMessage[] = res.messages.map((m) => ({ ...m, author_id: m.role === "user" ? res.user_id : null }));
@@ -69,9 +79,9 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
         local: true,
       }));
       if (local.length === 0) return server;
-      return [...server, ...local].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+      return [...server, ...local].sort(byTime);
     },
-    [api, scope, userId, refreshKey],
+    [api, scope, userId, teamId, refreshKey],
   );
 
   const preferred = (): ProviderId => {
@@ -90,6 +100,8 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
   const [sending, setSending] = useState(false);
   const [attachOpen, setAttachOpen] = useState(true);
   const [includeTeamSync, setIncludeTeamSync] = useState(true);
+  // Team Hub: ask privately by default, so catch-up questions don't flood the shared room.
+  const [privateOnly, setPrivateOnly] = useState(true);
   const [notices, setNotices] = useState<Record<string, string>>({});
   const logRef = useRef<HTMLOListElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -107,6 +119,7 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
     if (!message || sending) return;
     const contextFiles = openPath && attachOpen ? [openPath] : [];
     const local = runLocal;
+    const askPrivately = isTeam && privateOnly;
     const priorTurns: BridgeTurn[] = (history.data ?? [])
       .filter((m) => !m.pending)
       .slice(-LOCAL_CONTEXT_TURNS)
@@ -120,17 +133,47 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
       provider_used: null,
       created_at: new Date().toISOString(),
       pending: true,
+      privateOnly: askPrivately || undefined,
     };
     history.setData((prev) => [...(prev ?? []), optimistic]);
     setText("");
     setSending(true);
     try {
       if (isTeam) {
-        const res = await api.sendTeamChat({ message, provider, context_files: contextFiles });
-        history.setData((prev) => [
-          ...(prev ?? []).map((m) => (m.id === tempId ? { ...m, pending: false } : m)),
-          { ...res.message },
-        ]);
+        const res = await api.sendTeamChat({
+          message,
+          provider,
+          context_files: contextFiles,
+          private_only: askPrivately,
+        });
+        // A server that predates private Q&A omits the echo and posts to the room
+        // (catchup_refreshed: true); show what really happened.
+        const keptPrivate = res.private_only ?? (askPrivately && !res.catchup_refreshed);
+        if (keptPrivate) {
+          const stamp = Date.now();
+          const userTurn = {
+            id: `private_u_${stamp}`,
+            role: "user" as const,
+            author_id: userId,
+            content: message,
+            provider_used: null,
+            created_at: optimistic.created_at,
+          };
+          const aiTurn = { ...res.message, id: `private_a_${stamp}_${res.message.id}` };
+          appendPrivateTeamChat(userId, teamId, [userTurn, aiTurn]);
+          history.setData((prev) => [
+            ...(prev ?? []).map((m) => (m.id === tempId ? { ...userTurn, privateOnly: true } : m)),
+            { ...aiTurn, privateOnly: true },
+          ]);
+        } else {
+          history.setData((prev) => [
+            ...(prev ?? []).map((m) => (m.id === tempId ? { ...m, pending: false, privateOnly: undefined } : m)),
+            { ...res.message },
+          ]);
+          if (askPrivately) notify("이 서버는 나만 보기를 지원하지 않아 질문이 팀 대화에 공유되었습니다.", "info");
+        }
+        // Only a shared turn changes the team's state; a private one must not refresh it.
+        if (!keptPrivate && res.catchup_refreshed) onSent?.();
       } else if (local) {
         // Hybrid mode 1: the prompt goes to this PC's bridge only. The browser fetches the
         // read-only team briefing and the open file itself, so the central server never
@@ -201,7 +244,7 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
         const notice = res.team_sync_notice;
         if (notice) setNotices((n) => ({ ...n, [res.message.id]: notice }));
       }
-      onSent?.();
+      if (!isTeam) onSent?.();
     } catch (err) {
       history.setData((prev) => (prev ?? []).filter((m) => m.id !== tempId));
       // The bridge forgets a rejected token; reflect "pairing needed" right away.
@@ -267,12 +310,23 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
           </li>
         ) : (
           messages.map((m) => (
-            <li key={m.id} className={`msg msg-${m.role}`} data-pending={m.pending || undefined}>
+            <li
+              key={m.id}
+              className={`msg msg-${m.role}`}
+              data-pending={m.pending || undefined}
+              data-private={(isTeam && m.privateOnly) || undefined}
+            >
               <div className="msg-meta">
                 <span className="msg-author">
                   {m.role === "assistant" ? (isTeam ? "팀 AI" : "개인 AI") : isTeam ? userName(users, m.author_id) : "나"}
                 </span>
                 {m.role === "assistant" ? <ProviderBadge id={m.provider_used} /> : null}
+                {isTeam && m.privateOnly ? (
+                  <span className="tag tag-private-only" title="나에게만 보이는 질문과 답입니다. 팀 대화에 올라가지 않습니다.">
+                    <LockIcon size={12} />
+                    나만 보기
+                  </span>
+                ) : null}
                 {m.local && m.role === "assistant" ? (
                   <span className="tag tag-local" title="내 PC 로컬 브리지에서 실행, 이 브라우저에만 저장됨">
                     <MonitorIcon size={12} />내 PC 로컬 실행
@@ -303,7 +357,8 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
               <span />
               <span />
             </span>
-            {providerShortLabel(provider)} {runLocal ? "내 PC에서 응답 작성 중" : "응답 작성 중"}
+            {providerShortLabel(provider)}{" "}
+            {runLocal ? "내 PC에서 응답 작성 중" : isTeam && privateOnly ? "나만 보기로 응답 작성 중" : "응답 작성 중"}
           </li>
         ) : null}
       </ol>
@@ -326,7 +381,14 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
           name="chat-message"
           className="input composer-input"
           rows={3}
-          placeholder={isTeam ? "팀 AI에게 질문하기 (Enter 전송, Shift+Enter 줄바꿈)" : "개인 AI에게 말하기 (Enter 전송, Shift+Enter 줄바꿈)"}
+          placeholder={
+            isTeam
+              ? privateOnly
+                ? "팀 AI에게 나만 보기로 질문하기 (Enter 전송, Shift+Enter 줄바꿈)"
+                : "팀 전체가 보는 대화에 질문하기 (Enter 전송, Shift+Enter 줄바꿈)"
+              : "개인 AI에게 말하기 (Enter 전송, Shift+Enter 줄바꿈)"
+          }
+          aria-describedby={isTeam ? `${ids}-audience` : undefined}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
@@ -370,6 +432,20 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
               </label>
             ) : null}
 
+            {isTeam ? (
+              <label className="check check-audience" data-private={privateOnly || undefined}>
+                <input
+                  type="checkbox"
+                  name="private_only"
+                  checked={privateOnly}
+                  onChange={(e) => setPrivateOnly(e.target.checked)}
+                  aria-describedby={`${ids}-audience`}
+                />
+                {privateOnly ? <LockIcon size={14} /> : <TeamIcon size={14} />}
+                <span className="check-text">나만 보기 (비공개 질문)</span>
+              </label>
+            ) : null}
+
             {!isTeam ? (
               <label className="check">
                 <input
@@ -382,11 +458,29 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
               </label>
             ) : null}
           </div>
-          <button type="submit" className="btn btn-primary btn-sm" disabled={sending || !text.trim()}>
+          <button
+            type="submit"
+            className="btn btn-primary btn-sm"
+            disabled={sending || !text.trim()}
+            title={isTeam ? (privateOnly ? "나만 보기로 보내기" : "팀 전체 공유로 보내기") : undefined}
+          >
             <SendIcon />
             보내기
           </button>
         </div>
+        {isTeam ? (
+          <p id={`${ids}-audience`} className="composer-hint" data-private={privateOnly || undefined} aria-live="polite">
+            {privateOnly ? (
+              <>
+                <strong>나만 보기</strong>: 질문과 답이 이 브라우저 탭에서 나에게만 보이고, 팀 대화와 브리핑은 바뀌지 않습니다.
+              </>
+            ) : (
+              <>
+                <strong>팀 전체 공유</strong>: 질문과 답이 팀 대화에 올라가 모든 팀원이 보고, 팀 브리핑이 갱신됩니다.
+              </>
+            )}
+          </p>
+        ) : null}
       </form>
     </section>
   );

@@ -7,8 +7,9 @@ import { useApp, userName } from "../state/AppContext";
 import { useResource } from "../state/useResource";
 import { CommitModal } from "./CommitModal";
 import { AlertIcon, CheckIcon, FileIcon, PlusIcon, RefreshIcon, SyncIcon } from "./Icons";
-import { LiveContextModal } from "./LiveContextModal";
+import { LiveContextModal, type LiveTab } from "./LiveContextModal";
 import { EmptyState, ErrorState, Skeleton } from "./States";
+import { WipSection } from "./WipSection";
 
 const LIST_LIMIT = 6;
 
@@ -158,8 +159,10 @@ export function ConflictRadar({ refreshKey, onRecorded }: { refreshKey: number; 
   const { api, teamId, notify } = useApp();
   const titleId = useId();
   const radar = useResource((signal) => api.getTeamConflicts(signal), [api, teamId, refreshKey]);
+  // §12: active WIP leases load alongside the radar; one failing never hides the other.
+  const wip = useResource((signal) => api.getTeamWip(signal), [api, teamId, refreshKey]);
   const [commitOpen, setCommitOpen] = useState(false);
-  const [liveOpen, setLiveOpen] = useState(false);
+  const [liveTab, setLiveTab] = useState<LiveTab | null>(null);
   const d = radar.data;
   const hasAny = !!d && (d.recent_commits.length > 0 || d.active_areas.length > 0 || d.conflicts.length > 0);
 
@@ -186,7 +189,7 @@ export function ConflictRadar({ refreshKey, onRecorded }: { refreshKey: number; 
           </p>
         </div>
         <div className="panel-actions radar-actions">
-          <button type="button" className="btn btn-quiet btn-sm" onClick={() => setLiveOpen(true)}>
+          <button type="button" className="btn btn-quiet btn-sm" onClick={() => setLiveTab("context")}>
             <SyncIcon />
             로컬 AI 컨텍스트
           </button>
@@ -205,6 +208,8 @@ export function ConflictRadar({ refreshKey, onRecorded }: { refreshKey: number; 
           </button>
         </div>
       </header>
+
+      <WipSection wip={wip} onOpenCheck={() => setLiveTab("check")} />
 
       {radar.status === "loading" && !d ? (
         <Skeleton lines={5} label="충돌 레이더를 불러오는 중" />
@@ -226,7 +231,7 @@ export function ConflictRadar({ refreshKey, onRecorded }: { refreshKey: number; 
       ) : null}
 
       {commitOpen ? <CommitModal onClose={() => setCommitOpen(false)} onRecorded={recorded} /> : null}
-      {liveOpen ? <LiveContextModal onClose={() => setLiveOpen(false)} /> : null}
+      {liveTab ? <LiveContextModal initialTab={liveTab} onClose={() => setLiveTab(null)} /> : null}
     </section>
   );
 }
