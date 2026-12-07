@@ -1,5 +1,5 @@
 /**
- * Typed API client for contracts/api_contract.md v0.2 (central server, /api/*).
+ * Typed API client for contracts/api_contract.md v0.4 (central server, /api/*).
  *
  * - Every central endpoint in the contract has exactly one method here (see ENDPOINTS).
  *   The Local PC Bridge (§8) lives in ./localBridge.ts.
@@ -7,14 +7,18 @@
  *   `teamsync_session` cookie (§6) travels with it.
  * - `X-User-Id` is attached when a valid user is active (contract §1: demo
  *   identity in hybrid mode; a verified session always overrides it server-side).
+ * - `X-Team-Id` (v0.3) selects the active team when a valid slug is active; the
+ *   server falls back to "default" when it is absent.
  * - Responses are scrubbed of any AI-only storage keys before they reach the UI
  *   (defence in depth for the zero-exposure invariant).
  */
 import { redactInternal, scrubInternalKeys, isUnsafeWorkspacePath } from "../lib/privacy";
 import {
+  TEAM_ID_PATTERN,
   USER_ID_PATTERN,
   type AuthSessionResponse,
   type CatchupResponse,
+  type ConflictRadarResponse,
   type ConnectorDisconnectResponse,
   type ConnectorLoginSession,
   type ConnectorProviderRequest,
@@ -23,6 +27,7 @@ import {
   type FileWriteRequest,
   type FileWriteResponse,
   type HealthResponse,
+  type LiveContextResponse,
   type LoginRequest,
   type LogoutResponse,
   type PersonalConnectorsResponse,
@@ -37,6 +42,17 @@ import {
   type RegisterRequest,
   type Scope,
   type SyncStatusResponse,
+  type TeamCommitRequest,
+  type TeamCommitResponse,
+  type TeamCreateRequest,
+  type TeamCreateResponse,
+  type TeamId,
+  type TeamInviteRequest,
+  type TeamInviteResponse,
+  type TeamJoinRequest,
+  type TeamJoinResponse,
+  type TeamMembersResponse,
+  type TeamsResponse,
   type TeamChatHistoryResponse,
   type TeamChatRequest,
   type TeamChatResponse,
@@ -72,6 +88,14 @@ export const ENDPOINTS = {
   connectorLoginStart: { method: "POST", path: "/api/personal/connectors/login/start" },
   connectorLoginStatus: { method: "GET", path: "/api/personal/connectors/login/status" },
   connectorDisconnect: { method: "POST", path: "/api/personal/connectors/disconnect" },
+  listTeams: { method: "GET", path: "/api/teams" },
+  createTeam: { method: "POST", path: "/api/teams" },
+  teamMembers: { method: "GET", path: "/api/teams/members" },
+  teamInvite: { method: "POST", path: "/api/teams/invites" },
+  teamJoin: { method: "POST", path: "/api/teams/join" },
+  teamCommitRecord: { method: "POST", path: "/api/team/commits" },
+  teamConflicts: { method: "GET", path: "/api/team/conflicts" },
+  teamLiveContext: { method: "GET", path: "/api/team/live-context" },
 } as const satisfies Record<string, { method: HttpMethod; path: string }>;
 
 export type EndpointKey = keyof typeof ENDPOINTS;
@@ -96,6 +120,11 @@ export interface ApiClientOptions {
    * Return null to send no X-User-Id (strict mode before login).
    */
   getUserId: () => UserId | null;
+  /**
+   * Returns the active team, read at request time (v0.3). Optional: without it, or when
+   * it returns null, no X-Team-Id is sent and the server uses "default".
+   */
+  getTeamId?: () => TeamId | null;
   fetchImpl?: typeof fetch;
 }
 
@@ -105,6 +134,7 @@ const STATUS_MESSAGES: Record<number, string> = {
   403: "이 경로에는 접근할 수 없습니다.",
   404: "요청한 항목을 찾을 수 없습니다.",
   409: "다른 변경과 충돌했습니다. 새로고침 후 다시 시도하세요.",
+  410: "만료되었거나 더 이상 사용할 수 없습니다.",
   422: "입력값을 확인해 주세요.",
   500: "서버에서 오류가 발생했습니다.",
   502: "AI 공급자 연결에 실패했습니다.",
@@ -140,6 +170,8 @@ export function createApiClient(options: ApiClientOptions) {
     const headers: Record<string, string> = { Accept: "application/json" };
     const userId = options.getUserId();
     if (userId && USER_ID_PATTERN.test(userId)) headers["X-User-Id"] = userId;
+    const teamId = options.getTeamId?.() ?? null;
+    if (teamId && TEAM_ID_PATTERN.test(teamId)) headers["X-Team-Id"] = teamId;
     if (init.body !== undefined) headers["Content-Type"] = "application/json; charset=utf-8";
 
     let res: Response;
@@ -258,6 +290,39 @@ export function createApiClient(options: ApiClientOptions) {
       request<ConnectorLoginSession>("connectorLoginStatus", { query: { provider }, signal }),
     disconnectConnector: (body: ConnectorProviderRequest) =>
       request<ConnectorDisconnectResponse>("connectorDisconnect", { body: { provider: body.provider } }),
+
+    /* §9 Multi-team management & invites (caller's own teams only) */
+    listTeams: (signal?: AbortSignal) => request<TeamsResponse>("listTeams", signalOnly(signal)),
+    createTeam: (body: TeamCreateRequest) =>
+      request<TeamCreateResponse>("createTeam", { body: { name: body.name, description: body.description } }),
+    /** Omit teamId to let the server fall back to X-Team-Id or "default". */
+    getTeamMembers: (teamId?: TeamId | null, signal?: AbortSignal) =>
+      request<TeamMembersResponse>("teamMembers", {
+        query: teamId && TEAM_ID_PATTERN.test(teamId) ? { team_id: teamId } : undefined,
+        signal,
+      }),
+    createTeamInvite: (body: TeamInviteRequest) =>
+      request<TeamInviteResponse>("teamInvite", {
+        body: { team_id: body.team_id, expires_hours: body.expires_hours, max_uses: body.max_uses },
+      }),
+    joinTeam: (body: TeamJoinRequest) =>
+      request<TeamJoinResponse>("teamJoin", { body: { invite_code: body.invite_code } }),
+
+    /* §11 Commit sync, Conflict Radar, live context (scoped by X-Team-Id) */
+    recordTeamCommit: (body: TeamCommitRequest) =>
+      request<TeamCommitResponse>("teamCommitRecord", {
+        body: {
+          commit_sha: body.commit_sha,
+          branch: body.branch,
+          message: body.message,
+          touched_files: body.touched_files,
+          interface_changes: body.interface_changes,
+          summary: body.summary,
+          provider: body.provider,
+        },
+      }),
+    getTeamConflicts: (signal?: AbortSignal) => request<ConflictRadarResponse>("teamConflicts", signalOnly(signal)),
+    getTeamLiveContext: (signal?: AbortSignal) => request<LiveContextResponse>("teamLiveContext", signalOnly(signal)),
 
     /* Scope helpers used by shared components (map 1:1 onto the methods above). */
     listFiles: (scope: Scope, signal?: AbortSignal): Promise<TeamFilesResponse | PersonalFilesResponse> =>

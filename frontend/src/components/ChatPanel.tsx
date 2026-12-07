@@ -5,6 +5,7 @@ import { formatTime } from "../lib/format";
 import { appendLocalChat, loadLocalChat, type LocalChatMessage } from "../lib/localChatStore";
 import { isPersonalProviderSelectable, isProviderSelectable, providerShortLabel } from "../lib/providers";
 import { redactInternal } from "../lib/privacy";
+import { buildRadarBrief } from "../lib/radar";
 import { buildTeamBrief } from "../lib/teamBrief";
 import { useApp, userName } from "../state/AppContext";
 import { useResource } from "../state/useResource";
@@ -135,7 +136,17 @@ export function ChatPanel({ scope, openPath, onSent, refreshKey = 0 }: ChatPanel
         // read-only team briefing and the open file itself, so the central server never
         // sees the private prompt or the reply.
         const [teamBrief, files] = await Promise.all([
-          includeTeamSync ? api.getTeamCatchup().then(buildTeamBrief) : Promise.resolve({}),
+          includeTeamSync
+            ? Promise.all([
+                api.getTeamCatchup(),
+                // v0.4: overlapping files + interface changes, so the local AI warns too.
+                // An older server without the radar still gets the catch-up brief.
+                api.getTeamConflicts().catch(() => null),
+              ]).then(([catchup, radar]) => ({
+                ...buildTeamBrief(catchup),
+                ...(radar ? buildRadarBrief(radar) : {}),
+              }))
+            : Promise.resolve({}),
           contextFiles.length
             ? Promise.all(contextFiles.map((p) => api.readPersonalFile(p))).then((fs) =>
                 Object.fromEntries(fs.map((f) => [f.path, f.content])),

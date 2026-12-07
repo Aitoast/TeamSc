@@ -7,6 +7,32 @@ Provider = Literal["mock", "claude_cli", "codex_cli", "gemini_cli", "herdr_bridg
 CliProvider = Literal["claude_cli", "codex_cli", "gemini_cli"]
 BridgeProvider = Literal["mock", "claude_cli", "codex_cli", "gemini_cli"]
 USER_ID_PATTERN = r"^[a-z0-9_-]{1,32}$"
+TEAM_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
+
+
+class TeamCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=1000)
+
+
+class TeamInviteRequest(BaseModel):
+    team_id: str = Field(pattern=TEAM_ID_PATTERN)
+    expires_hours: int = Field(default=72, gt=0, le=8760)
+    max_uses: int = Field(default=10, gt=0, le=2147483647)
+
+
+class TeamJoinRequest(BaseModel):
+    invite_code: str
+
+
+class CommitReportRequest(BaseModel):
+    commit_sha: str = Field(pattern=r"^[a-fA-F0-9]{4,64}$")
+    branch: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+    touched_files: list[str]
+    interface_changes: list[str] = Field(default_factory=list)
+    summary: str = ""
+    provider: Provider = "mock"
 
 
 class LoginRequest(BaseModel):

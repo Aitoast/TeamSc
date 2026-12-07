@@ -14,7 +14,12 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
+from .conflicts import radar_sections
+from .schemas import TEAM_ID_PATTERN, USER_ID_PATTERN
 from .storage import guarded_path, human_text, prepare_private_directory
+
+
+SCOPE_PATTERN = re.compile(rf"team|team:{TEAM_ID_PATTERN[1:-1]}|(?:user|publish):{USER_ID_PATTERN[1:-1]}")
 
 
 class Task(BaseModel):
@@ -80,6 +85,9 @@ class MockAdapter(UnifiedProviderAdapter):
             lines.append("최근 팀 공유 결과:\n" + "\n".join(
                 f"- **{item['title']}** — {item['summary_markdown']}" for item in publications
             ))
+        radar = system_context.get("conflict_radar")
+        if radar:
+            lines.extend(radar_sections(radar))
         if attachments:
             lines.append("참고 파일:\n" + "\n".join(
                 f"- **{path}** — {content.strip()[:360]}" for path, content in attachments.items()
@@ -122,17 +130,26 @@ def isolated_cli_environment(profile: Path, executable: str) -> dict:
 
 
 def cli_profile(root: Path, scope: str, provider: str) -> Path:
-    directory = "team" if scope == "team" else f"user_{scope.split(':', 1)[1]}"
+    if not SCOPE_PATTERN.fullmatch(scope):
+        raise HTTPException(422, "Invalid CLI scope.")
+    category, _, identifier = scope.partition(":")
+    if category == "team":
+        directory = f"team_{identifier}" if identifier else "team"
+    else:
+        directory = f"user_{identifier}"
     return guarded_path(root, [directory, provider.removesuffix("_cli")])
 
 
 def run_command(args: list[str], cwd: str, *, stdin: str | None = None,
                 timeout: int = TIMEOUT_SECONDS, env: dict | None = None) -> str:
+    child_env = (os.environ if env is None else env).copy()
+    for key in ("TEAMSYNC_GITHUB_WEBHOOK_SECRET", "TEAMSYNC_SYNC_TOKEN",
+                "TEAMSYNC_BRIDGE_SYNC_TOKEN", "TEAMSYNC_BRIDGE_TOKEN"):
+        child_env.pop(key, None)
     try:
         completed = subprocess.run(
             args, cwd=cwd, input=stdin if stdin is not None else "", capture_output=True,
-            encoding="utf-8", timeout=timeout, check=False, shell=False,
-            **({"env": env} if env is not None else {}),
+            encoding="utf-8", timeout=timeout, check=False, shell=False, env=child_env,
         )
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "The selected provider timed out.") from None
@@ -222,6 +239,8 @@ class CliAdapter(UnifiedProviderAdapter):
         if not candidates or (launcher is None and (os.name == "nt" or self.profiles_root is None)):
             raise HTTPException(503, "The selected CLI provider is unavailable.")
         scope = system_context["scope"]
+        if not SCOPE_PATTERN.fullmatch(scope):
+            raise HTTPException(422, "Invalid CLI scope.")
         profile = cli_profile(self.profiles_root, scope, self.provider_id) if self.profiles_root else None
         if profile is not None:
             prepare_private_directory(profile)
@@ -292,7 +311,7 @@ class HerdrAdapter(UnifiedProviderAdapter):
         except ValueError:
             return {}
         if not isinstance(values, dict) or not all(
-            re.fullmatch(r"team|(?:user|publish):[a-z0-9_-]{1,32}", scope)
+            SCOPE_PATTERN.fullmatch(scope)
             and isinstance(target, str) and re.fullmatch(r"w\d+:p\d+", target)
             for scope, target in values.items()
         ) or len(set(values.values())) != len(values):

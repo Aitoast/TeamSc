@@ -8,9 +8,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ApiError, createApiClient, type ApiClient } from "../api/client";
+import { ApiError, createApiClient, errorMessage, type ApiClient } from "../api/client";
 import { createLocalBridge, type LocalBridge } from "../api/localBridge";
 import {
+  DEFAULT_TEAM_ID,
+  INVITE_CODE_PATTERN,
+  TEAM_ID_PATTERN,
   USER_ID_PATTERN,
   type AuthMode,
   type AuthSessionResponse,
@@ -21,8 +24,11 @@ import {
   type LoginRequest,
   type ProviderStatus,
   type RegisterRequest,
+  type TeamId,
+  type TeamSummary,
   type UserId,
 } from "../api/types";
+import { redactInternal } from "../lib/privacy";
 import { useResource, type ResourceState } from "./useResource";
 
 export type View = "team" | "personal";
@@ -41,6 +47,19 @@ export interface AuthState {
 }
 
 export type AuthDialog = "login" | "register" | null;
+
+export type TeamTab = "teams" | "create" | "invite";
+export interface TeamDialogState {
+  tab: TeamTab;
+  /** Invite code prefilled from a `?join=TSI-...` link. */
+  joinCode?: string;
+}
+
+export interface TeamsState {
+  status: "idle" | "loading" | "ready" | "error";
+  teams: TeamSummary[];
+  error: string | null;
+}
 
 export interface BridgeState {
   /** checking: probing 127.0.0.1:8765 · offline: nothing answers · online: the bridge answered. */
@@ -83,6 +102,26 @@ interface AppContextValue {
   syncBridgePairing: () => void;
   /** True when a Personal AI turn with this provider should run on the Local PC Bridge. */
   bridgeRouteFor: (provider: string) => boolean;
+  /** v0.3 active team, sent as X-Team-Id. */
+  teamId: TeamId;
+  setTeamId: (id: TeamId) => void;
+  /** The caller's own teams (GET /api/teams) for the current user. */
+  teams: TeamsState;
+  activeTeam: TeamSummary | null;
+  /** Human label for the active team, falling back to its id. */
+  activeTeamName: string;
+  reloadTeams: () => void;
+  /** Put a just-created or just-joined team into the list and make it active. */
+  adoptTeam: (team: TeamSummary) => void;
+  /** Signed-in (or strict) user with zero teams: show onboarding instead of the Team Hub. */
+  needsTeam: boolean;
+  /** False while the active team for this user is still being resolved. */
+  teamContextReady: boolean;
+  teamDialog: TeamDialogState | null;
+  openTeamManager: (tab?: TeamTab, joinCode?: string) => void;
+  closeTeamManager: () => void;
+  /** Remove `?join=` from the address bar once the invite is used. */
+  clearJoinParam: () => void;
   /** Bumped whenever team-shared state changes (team chat, publish) so Team Hub regions refetch. */
   teamRevision: number;
   bumpTeam: () => void;
@@ -101,19 +140,21 @@ const FALLBACK_USERS: DemoUser[] = ["jsh", "alice", "bob"].map((id) => ({
 }));
 
 const STORAGE_KEY = "teamsync.user";
+const TEAM_KEY_PREFIX = "teamsync.team:";
 const BRIDGE_PREF_KEY = "teamsync.bridgeEnabled";
 const HEALTH_POLL_MS = 30_000;
 
-function readUrl(): { view: View; user: string | null } {
+function readUrl(): { view: View; user: string | null; team: string | null; join: string | null } {
   const params = new URLSearchParams(window.location.search);
   const view = params.get("view") === "personal" ? "personal" : "team";
-  return { view, user: params.get("user") };
+  return { view, user: params.get("user"), team: params.get("team"), join: params.get("join") };
 }
 
-function writeUrl(view: View, user: string, push: boolean) {
+function writeUrl(view: View, user: string, team: string, push: boolean) {
   const params = new URLSearchParams(window.location.search);
   params.set("view", view);
   params.set("user", user);
+  if (TEAM_ID_PATTERN.test(team)) params.set("team", team);
   const url = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
   if (push) window.history.pushState(null, "", url);
   else window.history.replaceState(null, "", url);
@@ -129,6 +170,48 @@ function initialUser(): UserId {
     /* storage unavailable */
   }
   return "jsh";
+}
+
+/** Team names and descriptions are human text from the server: clean them once, at the source. */
+function cleanTeam(t: TeamSummary): TeamSummary {
+  return { ...t, name: redactInternal(t.name), description: redactInternal(t.description) };
+}
+
+function storedTeam(user: UserId): TeamId | null {
+  try {
+    const t = window.localStorage.getItem(`${TEAM_KEY_PREFIX}${user}`);
+    return t && TEAM_ID_PATTERN.test(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeTeam(user: UserId, team: TeamId) {
+  try {
+    window.localStorage.setItem(`${TEAM_KEY_PREFIX}${user}`, team);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function initialTeam(user: UserId): TeamId {
+  const fromUrl = readUrl().team;
+  if (fromUrl && TEAM_ID_PATTERN.test(fromUrl)) return fromUrl;
+  return storedTeam(user) ?? DEFAULT_TEAM_ID;
+}
+
+/** Accepts `tsi-abcd-efgh` or a pasted invite URL and returns `TSI-ABCD-EFGH`, or null. */
+export function normalizeInviteCode(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let v = raw.trim();
+  try {
+    const fromUrl = new URL(v).searchParams.get("join");
+    if (fromUrl) v = fromUrl.trim();
+  } catch {
+    /* not a URL */
+  }
+  v = v.toUpperCase();
+  return INVITE_CODE_PATTERN.test(v) ? v : null;
 }
 
 function initialBridgePref(): boolean {
@@ -155,6 +238,7 @@ export function AppProvider({
 }) {
   const [view, setViewState] = useState<View>(() => readUrl().view);
   const [demoUserId, setDemoUserId] = useState<UserId>(initialUser);
+  const [teamId, setTeamIdState] = useState<TeamId>(() => initialTeam(initialUser()));
   const [auth, setAuth] = useState<AuthState>({ status: "loading", mode: "hybrid", user: null });
   const [authDialog, setAuthDialog] = useState<AuthDialog>(null);
   const [teamRevision, setTeamRevision] = useState(0);
@@ -163,13 +247,22 @@ export function AppProvider({
   const userId: UserId = auth.user?.id ?? demoUserId;
   const userRef = useRef(userId);
   userRef.current = userId;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const teamRef = useRef(teamId);
+  teamRef.current = teamId;
   // In strict mode the demo header would be rejected (401), so send none until login.
   // Before /api/auth/me answers the mode is unknown, so the header waits for it too.
   const sendIdRef = useRef<boolean>(false);
   sendIdRef.current = !!auth.user || (auth.status === "ready" && auth.mode !== "strict");
 
   const api = useMemo(
-    () => apiOverride ?? createApiClient({ getUserId: () => (sendIdRef.current ? userRef.current : null) }),
+    () =>
+      apiOverride ??
+      createApiClient({
+        getUserId: () => (sendIdRef.current ? userRef.current : null),
+        getTeamId: () => teamRef.current,
+      }),
     [apiOverride],
   );
   const bridgeClient = useMemo(() => bridgeOverride ?? createLocalBridge(), [bridgeOverride]);
@@ -199,8 +292,10 @@ export function AppProvider({
     if (!user) throw new Error("로그인에 실패했습니다. 아이디와 비밀번호를 확인하세요.");
     setAuth((a) => ({ status: "ready", mode: res.auth_mode || a.mode, user }));
     userRef.current = user.id;
-    const params = new URLSearchParams(window.location.search);
-    writeUrl(params.get("view") === "personal" ? "personal" : "team", user.id, false);
+    const team = storedTeam(user.id) ?? teamRef.current;
+    teamRef.current = team;
+    setTeamIdState(team);
+    writeUrl(viewRef.current, user.id, team, false);
     return user;
   }, []);
 
@@ -221,8 +316,10 @@ export function AppProvider({
     }
     setAuth((a) => ({ ...a, user: null }));
     userRef.current = demoUserId;
-    const params = new URLSearchParams(window.location.search);
-    writeUrl(params.get("view") === "personal" ? "personal" : "team", demoUserId, false);
+    const team = storedTeam(demoUserId) ?? DEFAULT_TEAM_ID;
+    teamRef.current = team;
+    setTeamIdState(team);
+    writeUrl(viewRef.current, demoUserId, team, false);
   }, [api, demoUserId]);
 
   const openAuth = useCallback((d: Exclude<AuthDialog, null>) => setAuthDialog(d), []);
@@ -308,14 +405,144 @@ export function AppProvider({
     return () => window.clearInterval(id);
   }, [reloadHealth, recheckBridge]);
 
+  /* ---------- §9 teams ---------- */
+
+  const requiresLogin = auth.status === "ready" && auth.mode === "strict" && !auth.user;
+  const [teamsTick, setTeamsTick] = useState(0);
+  const [teamsRaw, setTeamsRaw] = useState<TeamsState & { owner: UserId | null }>({
+    owner: null,
+    status: "idle",
+    teams: [],
+    error: null,
+  });
+
+  useEffect(() => {
+    if (auth.status !== "ready" || requiresLogin) {
+      setTeamsRaw({ owner: null, status: "idle", teams: [], error: null });
+      return;
+    }
+    const owner = userId;
+    const ctrl = new AbortController();
+    // A different user never sees the previous user's team list, not even while loading.
+    setTeamsRaw((s) =>
+      s.owner === owner ? { ...s, status: "loading", error: null } : { owner, status: "loading", teams: [], error: null },
+    );
+    api
+      .listTeams(ctrl.signal)
+      .then((res) => {
+        if (!ctrl.signal.aborted)
+          setTeamsRaw({
+            owner,
+            status: "ready",
+            teams: res.teams.filter((t) => TEAM_ID_PATTERN.test(t.id)).map(cleanTeam),
+            error: null,
+          });
+      })
+      .catch((err: unknown) => {
+        if (ctrl.signal.aborted) return;
+        setTeamsRaw({ owner, status: "error", teams: [], error: errorMessage(err) });
+      });
+    return () => ctrl.abort();
+  }, [api, auth.status, requiresLogin, userId, teamsTick]);
+
+  const teamsForUser = teamsRaw.owner === userId ? teamsRaw.teams : [];
+  const teams: TeamsState = {
+    status: teamsRaw.owner === userId || teamsRaw.status === "idle" ? teamsRaw.status : "loading",
+    teams: teamsForUser,
+    error: teamsRaw.owner === userId ? teamsRaw.error : null,
+  };
+
+  const setTeamId = useCallback((id: TeamId) => {
+    if (!TEAM_ID_PATTERN.test(id)) return;
+    teamRef.current = id;
+    setTeamIdState(id);
+    storeTeam(userRef.current, id);
+    writeUrl(viewRef.current, userRef.current, id, true);
+  }, []);
+  const reloadTeams = useCallback(() => setTeamsTick((t) => t + 1), []);
+  const adoptTeam = useCallback(
+    (raw: TeamSummary) => {
+      if (!TEAM_ID_PATTERN.test(raw.id)) return;
+      const team = cleanTeam(raw);
+      const owner = userRef.current;
+      setTeamsRaw((s) =>
+        s.owner === owner
+          ? { ...s, teams: s.teams.some((t) => t.id === team.id) ? s.teams : [...s.teams, team] }
+          : { owner, status: "ready", teams: [team], error: null },
+      );
+      setTeamId(team.id);
+      reloadTeams();
+    },
+    [setTeamId, reloadTeams],
+  );
+
+  // Keep the active team inside the caller's own teams: last used, then default, then the first.
+  useEffect(() => {
+    if (teamsRaw.owner !== userId || teamsRaw.status !== "ready" || teamsRaw.teams.length === 0) return;
+    if (teamsRaw.teams.some((t) => t.id === teamId)) return;
+    const ids = teamsRaw.teams.map((t) => t.id);
+    const remembered = storedTeam(userId);
+    const next =
+      remembered && ids.includes(remembered) ? remembered : ids.includes(DEFAULT_TEAM_ID) ? DEFAULT_TEAM_ID : ids[0];
+    teamRef.current = next;
+    setTeamIdState(next);
+    writeUrl(viewRef.current, userId, next, false);
+  }, [teamsRaw, userId, teamId]);
+
+  const activeTeam = teamsForUser.find((t) => t.id === teamId) ?? null;
+  const needsTeam =
+    teamsRaw.owner === userId &&
+    teamsRaw.status === "ready" &&
+    teamsRaw.teams.length === 0 &&
+    (!!auth.user || auth.mode === "strict");
+  const teamContextReady =
+    auth.status !== "ready" ||
+    requiresLogin ||
+    (teamsRaw.owner === userId &&
+      (teamsRaw.status === "error" ||
+        (teamsRaw.teams.length === 0 ? teamsRaw.status === "ready" : teamsRaw.teams.some((t) => t.id === teamId))));
+
+  /* Team manager dialog + `?join=TSI-...` invite links */
+
+  const [teamDialog, setTeamDialog] = useState<TeamDialogState | null>(null);
+  const [pendingJoin, setPendingJoin] = useState<string | null>(() => normalizeInviteCode(readUrl().join));
+  const askedLoginForJoin = useRef(false);
+  const openTeamManager = useCallback(
+    (tab: TeamTab = "teams", joinCode?: string) => setTeamDialog({ tab, joinCode }),
+    [],
+  );
+  const closeTeamManager = useCallback(() => setTeamDialog(null), []);
+  const clearJoinParam = useCallback(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("join")) return;
+    params.delete("join");
+    const qs = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingJoin || auth.status !== "ready") return;
+    if (requiresLogin) {
+      // Strict mode: sign in first; the invite opens right after.
+      if (!askedLoginForJoin.current) {
+        askedLoginForJoin.current = true;
+        setAuthDialog("login");
+      }
+      return;
+    }
+    setTeamDialog({ tab: "invite", joinCode: pendingJoin });
+    setPendingJoin(null);
+  }, [pendingJoin, auth.status, requiresLogin]);
+
   /* ---------- URL + demo user ---------- */
 
   useEffect(() => {
-    writeUrl(view, userId, false);
+    writeUrl(view, userId, teamId, false);
     const onPop = () => {
       const s = readUrl();
       setViewState(s.view);
       if (s.user && USER_ID_PATTERN.test(s.user)) setDemoUserId(s.user);
+      if (s.team && TEAM_ID_PATTERN.test(s.team)) setTeamIdState(s.team);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -325,7 +552,7 @@ export function AppProvider({
 
   const setView = useCallback((v: View) => {
     setViewState(v);
-    writeUrl(v, userRef.current, true);
+    writeUrl(v, userRef.current, teamRef.current, true);
   }, []);
 
   const setUserId = useCallback(
@@ -340,8 +567,11 @@ export function AppProvider({
       } catch {
         /* storage unavailable */
       }
-      const params = new URLSearchParams(window.location.search);
-      writeUrl(params.get("view") === "personal" ? "personal" : "team", u, true);
+      // Each user keeps their own last team; membership is re-checked once their teams load.
+      const team = storedTeam(u) ?? teamRef.current;
+      teamRef.current = team;
+      setTeamIdState(team);
+      writeUrl(viewRef.current, u, team, true);
     },
     [auth.user],
   );
@@ -377,7 +607,7 @@ export function AppProvider({
     currentUser,
     health,
     auth,
-    requiresLogin: auth.status === "ready" && auth.mode === "strict" && !auth.user,
+    requiresLogin,
     login,
     register,
     logout,
@@ -391,6 +621,19 @@ export function AppProvider({
     setBridgeEnabled,
     syncBridgePairing,
     bridgeRouteFor,
+    teamId,
+    setTeamId,
+    teams,
+    activeTeam,
+    activeTeamName: activeTeam?.name || teamId,
+    reloadTeams,
+    adoptTeam,
+    needsTeam,
+    teamContextReady,
+    teamDialog,
+    openTeamManager,
+    closeTeamManager,
+    clearJoinParam,
     teamRevision,
     bumpTeam,
     toasts,

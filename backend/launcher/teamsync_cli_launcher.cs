@@ -118,7 +118,8 @@ namespace TeamSync.CliLauncher
     internal static class Program
     {
         private static readonly Regex ScopePattern =
-            new Regex(@"^(?:team|(?:user|publish):[a-z0-9_-]{1,32})$", RegexOptions.Compiled);
+            new Regex(@"\A(?:team|team:[a-z0-9][a-z0-9_-]{0,31}|(?:user|publish):[a-z0-9_-]{1,32})\z",
+                      RegexOptions.Compiled);
 
         private static readonly HashSet<string> AllowedBinaries =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)

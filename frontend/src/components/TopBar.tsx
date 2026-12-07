@@ -63,6 +63,57 @@ function UserSwitcher() {
   );
 }
 
+/** v0.3 active team: quick switch + the '팀 관리 / 초대' entry point. */
+function TeamSwitcher() {
+  const { teams, teamId, setTeamId, activeTeamName, openTeamManager, needsTeam } = useApp();
+  const id = useId();
+  if (needsTeam) {
+    return (
+      <button type="button" className="btn btn-quiet btn-sm team-trigger" onClick={() => openTeamManager("create")}>
+        <TeamIcon />
+        <span>팀 만들기 / 참여</span>
+      </button>
+    );
+  }
+  const list = teams.teams;
+  return (
+    <div className="team-switcher">
+      <label htmlFor={id} className="visually-hidden">
+        현재 팀
+      </label>
+      <div className="select-wrap select-sm team-select">
+        <select
+          id={id}
+          name="active-team"
+          className="select"
+          value={teamId}
+          onChange={(e) => setTeamId(e.target.value)}
+          title="X-Team-Id 헤더로 전송됩니다"
+          disabled={list.length <= 1}
+        >
+          {!list.some((t) => t.id === teamId) ? <option value={teamId}>{activeTeamName}</option> : null}
+          {list.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name || t.id}
+            </option>
+          ))}
+        </select>
+        <ChevronIcon className="select-chevron" />
+      </div>
+      <button
+        type="button"
+        className="btn btn-quiet btn-sm team-trigger"
+        onClick={() => openTeamManager("teams")}
+        aria-label="팀 관리 / 초대"
+        title="팀 관리 / 초대"
+      >
+        <TeamIcon />
+        <span className="team-trigger-text">팀 관리 / 초대</span>
+      </button>
+    </div>
+  );
+}
+
 function ConnectorStatus() {
   const { health, bridge } = useApp();
   const [open, setOpen] = useState(false);
@@ -100,7 +151,7 @@ function ConnectorStatus() {
         data-state={offline ? "offline" : "ok"}
       >
         <PlugIcon />
-        <span>AI 연결</span>
+        <span className="connector-label">AI 연결</span>
         {bridge.paired ? (
           <span className="connector-local" title="내 PC 로컬 브리지 연결됨">
             <MonitorIcon size={14} />
@@ -177,10 +228,42 @@ function AccountControls() {
   );
 }
 
+/**
+ * The bar is two rows whose height depends on width and on what the user can see
+ * (team tools, login state). Publish its real height as --topbar-h so sticky offsets,
+ * scroll padding and the chat column never sit under it. Static (mobile) bar: no offset.
+ */
+function useTopbarHeight() {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    const root = document.documentElement;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const apply = () => {
+      if (window.getComputedStyle(el).position === "sticky") {
+        root.style.setProperty("--topbar-h", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+      } else {
+        root.style.removeProperty("--topbar-h");
+      }
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    window.addEventListener("resize", apply);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", apply);
+      root.style.removeProperty("--topbar-h");
+    };
+  }, []);
+  return ref;
+}
+
 export function TopBar() {
-  const { view, setView, userId } = useApp();
+  const { view, setView, userId, requiresLogin, auth } = useApp();
+  const ref = useTopbarHeight();
   return (
-    <header className="topbar" data-mode={view}>
+    <header className="topbar" data-mode={view} ref={ref}>
       <div className="topbar-inner">
         <a
           className="wordmark"
@@ -197,9 +280,17 @@ export function TopBar() {
           <span className="wordmark-text">TeamSync AI</span>
         </a>
         <ModeSwitch />
-        <div className="topbar-tools">
-          <ConnectorStatus />
+        <div className="topbar-account">
           <AccountControls />
+        </div>
+      </div>
+      {/* Context strip: which team the work belongs to, and which AI runs it. */}
+      <div className="topbar-context">
+        <div className="topbar-context-inner">
+          <div className="topbar-team">{auth.status === "ready" && !requiresLogin ? <TeamSwitcher /> : null}</div>
+          <div className="topbar-connect">
+            <ConnectorStatus />
+          </div>
         </div>
       </div>
     </header>

@@ -5,7 +5,8 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .storage import atomic_write, guarded_path, json_bytes, json_lines, read_lines
+from .conflicts import build_radar, radar_sections
+from .storage import DEFAULT_TEAM, atomic_write, guarded_path, json_bytes, json_lines, read_lines, scope_parts
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,12 @@ class Snapshot:
     def json(self, name: str):
         return json.loads(guarded_path(self.directory, [name]).read_bytes())
 
+    def optional_json(self, name: str):
+        try:
+            return self.json(name)
+        except FileNotFoundError:
+            return None
+
     def lines(self, name: str) -> list[dict]:
         return read_lines(guarded_path(self.directory, [name]))
 
@@ -24,12 +31,11 @@ class Memory:
     def __init__(self, base: Path):
         self.base = base
 
-    def root(self, user: str | None) -> Path:
-        scope = ["users", user] if user is not None else ["team"]
-        return guarded_path(self.base, [".ai_internal", *scope])
+    def root(self, user: str | None, *, team_id: str = DEFAULT_TEAM) -> Path:
+        return guarded_path(self.base, [".ai_internal", *scope_parts(user, team_id)])
 
-    def latest(self, user: str | None = None) -> Snapshot | None:
-        root = self.root(user)
+    def latest(self, user: str | None = None, *, team_id: str = DEFAULT_TEAM) -> Snapshot | None:
+        root = self.root(user, team_id=team_id)
         pointer = guarded_path(root, ["LATEST.json"])
         if not pointer.exists():
             return None
@@ -39,10 +45,11 @@ class Memory:
             raise ValueError("Invalid snapshot reference")
         return Snapshot(ref, guarded_path(root, [date, f"v{version}"]))
 
-    def commit(self, user: str | None, timestamp: datetime, event: str, records: dict) -> Snapshot:
+    def commit(self, user: str | None, timestamp: datetime, event: str, records: dict, *,
+               team_id: str = DEFAULT_TEAM) -> Snapshot:
         """Publish a complete immutable snapshot, then atomically switch its pointer."""
-        root = self.root(user)
-        previous = self.latest(user)
+        root = self.root(user, team_id=team_id)
+        previous = self.latest(user, team_id=team_id)
         date = timestamp.date().isoformat()
         day = guarded_path(root, [date])
         day.mkdir(parents=True, exist_ok=True)
@@ -101,6 +108,17 @@ def empty_team_state() -> dict:
             "latest_summary": "", "latest_delta": {}}
 
 
-def team_records(state: dict, publications: list[dict], timestamp: datetime) -> dict:
+def team_records(state: dict, publications: list[dict], timestamp: datetime, *,
+                 previous: Snapshot | None = None, team_id: str = DEFAULT_TEAM,
+                 commits: list[dict] | None = None) -> dict:
     brief = catchup(state, [item["publication"] for item in publications], timestamp)
-    return {"state.json": state, "published_results.jsonl": publications, "catchup_brief.json": brief}
+    records = {"state.json": state, "published_results.jsonl": publications, "catchup_brief.json": brief}
+    if commits is None and previous is not None:
+        commits = previous.lines("commits.jsonl")
+    if commits:
+        radar = build_radar(team_id, commits, commits[-1]["recorded_at"])
+        records.update({"commits.jsonl": commits, "conflict_radar.json": radar})
+        brief["summary_markdown"] = "\n\n".join(filter(None, [
+            brief["summary_markdown"], *radar_sections(radar, include_files=True),
+        ]))
+    return records

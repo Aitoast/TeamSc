@@ -20,19 +20,22 @@ import {
   MonitorIcon,
   PlusIcon,
   ShareIcon,
+  TeamIcon,
 } from "./Icons";
 import { Markdown } from "./Markdown";
 
 interface PublishModalProps {
   files: FileEntry[];
   defaultProvider: ProviderId;
+  /** The active team (X-Team-Id) this result will be published to. */
+  teamName?: string;
   onClose: () => void;
   onPublished: (pub: Publication) => void;
 }
 
 type Step = "compose" | "review";
 
-export function PublishModal({ files, defaultProvider, onClose, onPublished }: PublishModalProps) {
+export function PublishModal({ files, defaultProvider, teamName, onClose, onPublished }: PublishModalProps) {
   const { api, health, bridge, bridgeClient, bridgeRouteFor, syncBridgePairing } = useApp();
   const ids = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -195,6 +198,14 @@ export function PublishModal({ files, defaultProvider, onClose, onPublished }: P
             <p id={`${ids}-desc`} className="panel-sub">
               개인 AI 대화 원문은 보내지 않습니다. 확인한 요약과 고른 파일만 팀에 올라갑니다.
             </p>
+            {teamName ? (
+              <p className="target-team target-team-modal">
+                <TeamIcon size={14} />
+                <span>
+                  발행 대상 팀: <strong>{teamName}</strong>
+                </span>
+              </p>
+            ) : null}
           </div>
           <button type="button" className="btn btn-icon" aria-label="닫기" onClick={onClose} disabled={busy}>
             <CloseIcon />
@@ -422,7 +433,7 @@ export function PublishModal({ files, defaultProvider, onClose, onPublished }: P
 
             <p className="publish-scope">
               <LockIcon size={14} />
-              발행하면 팀 피드와 팀 브리핑에 바로 반영됩니다. 개인 폴더의 나머지 파일과 대화는 그대로 비공개입니다.
+              발행하면 {teamName ? `${teamName} 팀의` : "팀"} 피드와 팀 브리핑에 바로 반영됩니다. 개인 폴더의 나머지 파일과 대화는 그대로 비공개입니다.
             </p>
 
             {error ? (

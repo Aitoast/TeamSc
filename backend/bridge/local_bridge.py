@@ -3,6 +3,8 @@ import hmac
 import os
 import secrets
 from contextlib import asynccontextmanager
+from pathlib import Path
+from threading import Event, Lock, Thread
 from typing import Annotated
 from uuid import uuid4
 
@@ -13,6 +15,7 @@ from backend.app.http import HumanResponse, install_errors, origins_from
 from backend.app.providers import HELPERS, CliAdapter, MockAdapter, UnifiedProviderAdapter
 from backend.app.schemas import BridgeChatRequest, BridgeDistillRequest, BridgePairRequest
 from backend.app.storage import human_text, now
+from backend.cli.teamsync_sync import DEFAULT_INTERVAL, HTTP_TIMEOUT, SyncError, positive_interval, pull_context
 
 
 def pairing_token() -> str:
@@ -25,18 +28,78 @@ def pairing_token() -> str:
     return f"TSB-{code[:4]}-{code[4:]}"
 
 
+class LiveContextSync:
+    def __init__(self):
+        self.server = os.getenv("TEAMSYNC_BRIDGE_SYNC_SERVER")
+        output = os.getenv("TEAMSYNC_BRIDGE_SYNC_OUT")
+        self.output = Path(output) if output else None
+        self.credentials = {
+            "token": os.getenv("TEAMSYNC_BRIDGE_SYNC_TOKEN"),
+            "user": os.getenv("TEAMSYNC_BRIDGE_SYNC_USER"),
+            "team": os.getenv("TEAMSYNC_BRIDGE_SYNC_TEAM") or "default",
+        }
+        self.enabled = bool(self.server and self.output)
+        self.interval = positive_interval(os.getenv("TEAMSYNC_BRIDGE_SYNC_INTERVAL_SEC", str(DEFAULT_INTERVAL))) \
+            if self.enabled else DEFAULT_INTERVAL
+        self.lock = Lock()
+        self.pull_lock = Lock()
+        self.last_synced_at = None
+        self.version_tag = None
+        self.last_error = None
+
+    def status(self) -> dict:
+        with self.lock:
+            return {"enabled": self.enabled, "last_synced_at": self.last_synced_at,
+                    "version_tag": self.version_tag, "last_error": self.last_error}
+
+    def pull(self) -> dict:
+        if self.server is None or self.output is None or not self.enabled:
+            raise HTTPException(503, "Local team sync is not configured.")
+        with self.pull_lock:
+            try:
+                result = pull_context(self.server, self.output, **self.credentials)
+            except SyncError:
+                detail = "Unable to refresh local team context."
+                with self.lock:
+                    self.last_error = detail
+                raise HTTPException(502, detail) from None
+            with self.lock:
+                self.last_synced_at = now().isoformat()
+                self.version_tag = result.get("version_tag")
+                self.last_error = None
+            return self.status()
+
+    def run(self, stop: Event) -> None:
+        while not stop.is_set():
+            try:
+                self.pull()
+            except HTTPException:
+                pass
+            stop.wait(self.interval)
+
+
 def create_app(adapters: dict[str, UnifiedProviderAdapter] | None = None, *, token: str | None = None,
                show_pairing_code: bool = False) -> FastAPI:
     secret = token if token is not None else pairing_token()
     if adapters is None:
         adapters = {"mock": MockAdapter(), **{provider: CliAdapter(provider, local=True) for provider in HELPERS}}
     origins = origins_from("TEAMSYNC_BRIDGE_ALLOWED_ORIGINS")
+    sync = LiveContextSync()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if show_pairing_code:
             print(f"TeamSync bridge pairing code: {secret}", flush=True)
-        yield
+        stop = Event()
+        worker = Thread(target=sync.run, args=(stop,), name="teamsync-context", daemon=True) if sync.enabled else None
+        if worker is not None:
+            worker.start()
+        try:
+            yield
+        finally:
+            if worker is not None:
+                stop.set()
+                worker.join(timeout=HTTP_TIMEOUT + 1)
 
     bridge = FastAPI(title="TeamSync Local PC Bridge", version="0.1", lifespan=lifespan,
                      default_response_class=HumanResponse)
@@ -90,6 +153,14 @@ def create_app(adapters: dict[str, UnifiedProviderAdapter] | None = None, *, tok
         return {"paired": True, "providers": providers()}
 
     protected = [Depends(verify_origin), Depends(require_pairing)]
+
+    @bridge.get("/bridge/sync/status", dependencies=protected)
+    def sync_status():
+        return sync.status()
+
+    @bridge.post("/bridge/sync/pull", dependencies=protected)
+    def sync_pull():
+        return sync.pull()
 
     @bridge.post("/bridge/chat", dependencies=protected)
     def chat(request: BridgeChatRequest):

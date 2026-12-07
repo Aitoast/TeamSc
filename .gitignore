@@ -4,6 +4,7 @@ workspace/
 .teamsync_auth/
 .teamsync_profiles/
 .teamsync-tmp/
+.teamsync/
 
 # Built native launcher binary (rebuild via backend/launcher/build_launcher.ps1)
 backend/launcher/*.exe

@@ -12,6 +12,7 @@ from fastapi import HTTPException, Request, Response
 
 from .schemas import USER_ID_PATTERN, LoginRequest, RegisterRequest
 from .storage import Workspace, guarded_path, prepare_private_directory, replace_files
+from .teams import add_default_member
 
 
 SESSION_COOKIE = "teamsync_session"
@@ -56,6 +57,16 @@ class AuthStore:
         self.mode = os.getenv("TEAMSYNC_AUTH_MODE", "hybrid").strip().lower()
         if self.mode not in {"hybrid", "strict"}:
             raise ValueError("Invalid TEAMSYNC_AUTH_MODE.")
+        self.cookie_secure = os.getenv("TEAMSYNC_COOKIE_SECURE", "auto").strip().lower()
+        if self.cookie_secure not in {"auto", "true", "false"}:
+            raise ValueError("Invalid TEAMSYNC_COOKIE_SECURE.")
+        self.trust_proxy = os.getenv("TEAMSYNC_TRUST_PROXY") == "1"
+
+    def secure_cookie(self, request: Request) -> bool:
+        if self.cookie_secure != "auto":
+            return self.cookie_secure == "true"
+        forwarded = request.headers.get("X-Forwarded-Proto", "").strip().lower()
+        return request.url.scheme == "https" or (self.trust_proxy and forwarded == "https")
 
     @contextmanager
     def database(self):
@@ -63,6 +74,7 @@ class AuthStore:
         path = guarded_path(root, ["auth.sqlite3"])
         with closing(sqlite3.connect(path)) as db, db:
             db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
             yield db
 
     def initialize(self):
@@ -109,13 +121,15 @@ class AuthStore:
                         return public_user(row)
         return None
 
-    def user_context(self, request: Request, demo_id: str | None) -> str:
+    def user_context(self, request: Request, demo_id: str | None, *, require_auth: bool = False) -> str:
         session = self.session_user(request)
         if session:
             return session["id"]
         if self.mode == "strict":
             raise HTTPException(401, "Authentication required.")
         if not valid_user_id(demo_id):
+            if require_auth:
+                raise HTTPException(401, "Authentication required.")
             raise HTTPException(400, "A valid X-User-Id header is required.")
         with self.database() as db:
             if db.execute("SELECT 1 FROM users WHERE id=? AND demo=0", (demo_id,)).fetchone():
@@ -140,6 +154,8 @@ class AuthStore:
                     raise HTTPException(409, "User ID is already in use.")
                 with replace_files({target: b"# Scratchpad\n"}):
                     db.execute("INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, 0)", (*user.values(), salt, hashed))
+                    if self.mode == "hybrid":
+                        add_default_member(db, request.user_id)
                     token = self.create_session(db, request.user_id)
                     db.commit()
         return user, token
@@ -164,7 +180,7 @@ class AuthStore:
     def logout(self, request: Request, response: Response):
         with self.database() as db:
             db.executemany("DELETE FROM sessions WHERE digest=?", [(token_digest(t),) for t in session_tokens(request)])
-        response.delete_cookie(SESSION_COOKIE, httponly=True, samesite="lax", secure=request.url.scheme == "https")
+        response.delete_cookie(SESSION_COOKIE, httponly=True, samesite="lax", secure=self.secure_cookie(request))
 
     def state(self, user: dict | None) -> dict:
         return {"authenticated": user is not None, "auth_mode": self.mode, "user": user}
@@ -173,5 +189,5 @@ class AuthStore:
         user, token = result
         response.headers["Cache-Control"] = "no-store"
         response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
-                            secure=request.url.scheme == "https", max_age=SESSION_SECONDS)
+                            secure=self.secure_cookie(request), max_age=SESSION_SECONDS)
         return self.state(user)

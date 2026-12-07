@@ -1,5 +1,5 @@
 /**
- * TypeScript mirror of contracts/api_contract.md (v0.2).
+ * TypeScript mirror of contracts/api_contract.md (v0.4).
  * Field names are kept byte-for-byte identical to the contract (snake_case).
  * Any change here MUST be coordinated with `architect` (agy) and `backend` (codex).
  */
@@ -9,6 +9,13 @@
 /** Contract §1: lowercase slug matching ^[a-z0-9_-]{1,32}$ */
 export type UserId = string;
 export const USER_ID_PATTERN = /^[a-z0-9_-]{1,32}$/;
+
+/** Contract §1 (v0.3): active team slug sent as X-Team-Id; "default" when omitted. */
+export type TeamId = string;
+export const TEAM_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const DEFAULT_TEAM_ID: TeamId = "default";
+/** Contract §9: invite codes look like TSI-ABCD-EFGH. */
+export const INVITE_CODE_PATTERN = /^TSI-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 
 /** Contract §1 error envelope. */
 export interface ErrorEnvelope {
@@ -363,4 +370,150 @@ export interface BridgeDistillResponse {
   human_summary_markdown: string;
   key_outcomes: string[];
   privacy_checked: boolean;
+}
+
+/* ---------- §9 Multi-team management & invites (v0.3) ---------- */
+
+export type TeamRole = "owner" | "member" | (string & {});
+
+export interface TeamSummary {
+  id: TeamId;
+  name: string;
+  description: string;
+  role: TeamRole;
+  member_count: number;
+  created_at: string;
+}
+
+export interface TeamsResponse {
+  teams: TeamSummary[];
+}
+
+export interface TeamCreateRequest {
+  name: string;
+  description: string;
+}
+
+export interface TeamCreateResponse {
+  team: TeamSummary;
+}
+
+export interface TeamMember {
+  id: UserId;
+  name: string;
+  role: TeamRole;
+  joined_at: string;
+}
+
+export interface TeamMembersResponse {
+  team_id: TeamId;
+  team_name: string;
+  members: TeamMember[];
+}
+
+export interface TeamInviteRequest {
+  team_id: TeamId;
+  expires_hours: number;
+  max_uses: number;
+}
+
+export interface TeamInviteResponse {
+  invite_code: string;
+  team_id: TeamId;
+  team_name: string;
+  expires_at: string;
+  max_uses: number;
+}
+
+export interface TeamJoinRequest {
+  invite_code: string;
+}
+
+export interface TeamJoinResponse {
+  joined: boolean;
+  team: TeamSummary;
+}
+
+/* ---------- §11 Git commit sync, Conflict Radar & live context (v0.4) ---------- */
+
+export type OverlapRisk = "none" | "medium" | "high" | (string & {});
+export type ConflictSeverity = "medium" | "high" | (string & {});
+
+export interface TeamCommitRequest {
+  commit_sha: string;
+  branch: string;
+  message: string;
+  touched_files: string[];
+  interface_changes: string[];
+  summary: string;
+  provider: ProviderId | (string & {});
+}
+
+export interface TeamCommit {
+  id: string;
+  commit_sha: string;
+  author_id: UserId;
+  author_name: string;
+  branch: string;
+  message: string;
+  touched_files: string[];
+  interface_changes: string[];
+  summary: string;
+  recorded_at: string;
+}
+
+export interface ActiveArea {
+  path: string;
+  authors: UserId[];
+  branches: string[];
+  last_commit_sha: string;
+  last_summary: string;
+  overlap_risk: OverlapRisk;
+  updated_at: string;
+}
+
+export interface ConflictAlert {
+  id: string;
+  severity: ConflictSeverity;
+  path: string;
+  authors: UserId[];
+  branches: string[];
+  summary: string;
+  recommendation: string;
+  detected_at: string;
+}
+
+export interface InterfaceChange {
+  summary: string;
+  author_id: UserId;
+  branch: string;
+  commit_sha: string;
+  recorded_at: string;
+}
+
+export interface ConflictRadarResponse {
+  team_id: TeamId;
+  /** null before the team has recorded any commit. */
+  updated_at: string | null;
+  recent_commits: TeamCommit[];
+  active_areas: ActiveArea[];
+  conflicts: ConflictAlert[];
+  interface_changes: InterfaceChange[];
+}
+
+export interface TeamCommitResponse {
+  commit: TeamCommit;
+  conflict_radar: ConflictRadarResponse;
+  catchup_refreshed: boolean;
+}
+
+export interface LiveContextResponse {
+  team_id: TeamId;
+  team_name: string;
+  /** null before the team has any AI snapshot. */
+  version_tag: string | null;
+  updated_at: string | null;
+  conflict_count: number;
+  active_file_count: number;
+  markdown: string;
 }

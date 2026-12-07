@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from .ai_memory import Memory, empty_team_state, team_records
 from .providers import ProviderResult
-from .storage import Workspace, atomic_write, guarded_path, human_text, json_bytes, now, replace_files
+from .storage import DEFAULT_TEAM, Workspace, atomic_write, guarded_path, human_text, json_bytes, now, replace_files
 
 
 def add_provider(state: dict, provider: str) -> None:
@@ -37,16 +37,18 @@ class PublishGate:
             "provider": provider,
             "attachments": attachments,
             "ai_internal_delta": result.ai_internal_delta,
+            "confirmed_team": None,
         }))
         return {"draft_id": draft_id, "suggested_title": title,
                 "human_summary_markdown": result.human_output.summary_markdown,
                 "key_outcomes": result.human_output.key_outcomes,
                 "attached_files": list(attachments), "privacy_checked": True}
 
-    def confirm(self, user: str, author_name: str, request) -> dict:
+    def confirm(self, user: str, author_name: str, request, *, team_id: str = DEFAULT_TEAM) -> dict:
         draft_path = self.draft_path(user, request.draft_id)
         identifier = request.draft_id.replace("draft_", "pub_", 1)
-        state, records = load_team(self.memory.latest())
+        previous = self.memory.latest(team_id=team_id)
+        state, records = load_team(previous)
         for record in records:
             item = record["publication"]
             if item["id"] == identifier and item["author_id"] == user:
@@ -54,6 +56,13 @@ class PublishGate:
         if not draft_path.is_file():
             raise HTTPException(404, "Publication draft not found.")
         draft = json.loads(draft_path.read_bytes())
+        if draft.get("confirmed_team") not in (None, team_id):
+            raise HTTPException(404, "Publication draft not found.")
+        # Drafts confirmed before multi-team support exist only in the default team's feed.
+        if team_id != DEFAULT_TEAM and "confirmed_team" not in draft:
+            _, legacy_records = load_team(self.memory.latest())
+            if any(record["publication"]["id"] == identifier for record in legacy_records):
+                raise HTTPException(404, "Publication draft not found.")
         attachments = {}
         for path in request.attached_files:
             self.workspace.path(user, path)
@@ -76,8 +85,9 @@ class PublishGate:
         if attachments:
             sections.append("\n".join(f"- {path}" for path in attachments))
         attachments[card_name] = "\n\n".join(sections) + "\n"
-        updates = {self.workspace.path(None, path): content.encode("utf-8")
+        updates = {self.workspace.path(None, path, team_id=team_id): content.encode("utf-8")
                    for path, content in attachments.items()}
+        updates[draft_path] = json_bytes({**draft, "confirmed_team": team_id})
         # Team AI receives only the approved result. Draft model output can contain rejected edits.
         records.append({"publication": publication, "ai_internal_delta": {
             "facts_extracted": publication["key_outcomes"], "source_provider": draft["provider"],
@@ -85,5 +95,7 @@ class PublishGate:
         }})
         add_provider(state, request.provider_used)
         with replace_files(updates):
-            self.memory.commit(None, timestamp, "publication", team_records(state, records, timestamp))
+            self.memory.commit(None, timestamp, "publication",
+                               team_records(state, records, timestamp, previous=previous, team_id=team_id),
+                               team_id=team_id)
         return publication

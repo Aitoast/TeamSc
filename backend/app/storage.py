@@ -10,11 +10,14 @@ from threading import RLock
 
 from fastapi import HTTPException
 
+from .schemas import TEAM_ID_PATTERN
+
 
 HISTORY_FILE = ".chat_history.jsonl"
+DEFAULT_TEAM = "default"
 INTERNAL_TEXT = re.compile(
     r"(?i)\.(?:ai_internal|teamsync_auth|teamsync_profiles)(?:[/\\][^\s\"'`<>]*)?|ai_internal_delta|"
-    r"(?:team|users[/\\][a-z0-9_-]+)[/\\]\d{4}-\d{2}-\d{2}[/\\]v\d+"
+    r"(?:team|(?:teams|users)[/\\][a-z0-9_-]+)[/\\]\d{4}-\d{2}-\d{2}[/\\]v\d+"
     r"(?:[/\\][^\s\"'`<>]*)?"
 )
 
@@ -87,6 +90,22 @@ def forbidden() -> HTTPException:
     return HTTPException(403, "File path is outside the permitted workspace.")
 
 
+def team_slug(value: str) -> str:
+    if not re.fullmatch(TEAM_ID_PATTERN, value):
+        raise HTTPException(422, "Invalid team ID.")
+    return value
+
+
+def scope_parts(user: str | None, team_id: str) -> list[str]:
+    if user is not None:
+        return ["users", user]
+    if team_id == DEFAULT_TEAM:
+        return ["team"]
+    if PureWindowsPath(team_slug(team_id)).is_reserved():
+        raise forbidden()
+    return ["teams", team_id]
+
+
 def guarded_path(root: Path, parts: list[str]) -> Path:
     candidate = root
     for part in parts:
@@ -147,16 +166,15 @@ class Workspace:
                     finally:
                         fcntl.flock(stream, fcntl.LOCK_UN)
 
-    def root(self, user: str | None) -> Path:
-        scope = ["users", user] if user is not None else ["team"]
-        return guarded_path(self.base, ["workspace", *scope])
+    def root(self, user: str | None, *, team_id: str = DEFAULT_TEAM) -> Path:
+        return guarded_path(self.base, ["workspace", *scope_parts(user, team_id)])
 
-    def path(self, user: str | None, path: str) -> Path:
+    def path(self, user: str | None, path: str, *, team_id: str = DEFAULT_TEAM) -> Path:
         parts = path.split("/")
         if (
             re.search(r'[\\:<>"|?*\x00-\x1f]', path)
             or INTERNAL_TEXT.search(path)
-            or parts[0].casefold() in {"workspace", "users"}
+            or parts[0].casefold() in {"workspace", "users", "teams"}
             or any(
                 not part or part in {".", ".."} or part.endswith((".", " "))
                 or part.casefold() == HISTORY_FILE
@@ -167,15 +185,15 @@ class Workspace:
         ):
             raise forbidden()
         try:
-            return guarded_path(self.root(user), parts)
+            return guarded_path(self.root(user, team_id=team_id), parts)
         except (NotADirectoryError, RuntimeError, ValueError):
             raise forbidden() from None
 
-    def history_path(self, user: str | None) -> Path:
-        return guarded_path(self.root(user), [HISTORY_FILE])
+    def history_path(self, user: str | None, *, team_id: str = DEFAULT_TEAM) -> Path:
+        return guarded_path(self.root(user, team_id=team_id), [HISTORY_FILE])
 
-    def read(self, user: str | None, path: str) -> tuple[Path, str]:
-        target = self.path(user, path)
+    def read(self, user: str | None, path: str, *, team_id: str = DEFAULT_TEAM) -> tuple[Path, str]:
+        target = self.path(user, path, team_id=team_id)
         if not target.is_file():
             raise HTTPException(404, "File not found.")
         try:
@@ -183,8 +201,8 @@ class Workspace:
         except UnicodeDecodeError:
             raise HTTPException(415, "File is not UTF-8 text.") from None
 
-    def write(self, user: str | None, path: str, content: str) -> str:
-        target = self.path(user, path)
+    def write(self, user: str | None, path: str, content: str, *, team_id: str = DEFAULT_TEAM) -> str:
+        target = self.path(user, path, team_id=team_id)
         if target.is_dir():
             raise HTTPException(409, "A directory already uses this path.")
         atomic_write(target, content.encode("utf-8"))
@@ -194,13 +212,13 @@ class Workspace:
     def updated_at(target: Path) -> str:
         return datetime.fromtimestamp(target.stat().st_mtime).astimezone().isoformat()
 
-    def list(self, user: str | None) -> list[dict]:
-        root = self.root(user)
+    def list(self, user: str | None, *, team_id: str = DEFAULT_TEAM) -> list[dict]:
+        root = self.root(user, team_id=team_id)
         entries = []
         for folder, dirs, files in os.walk(root):
-            dirs[:] = [name for name in dirs if self._visible(user, root, folder, name)]
+            dirs[:] = [name for name in dirs if self._visible(user, root, folder, name, team_id)]
             for name in dirs + files:
-                candidate = self._visible(user, root, folder, name)
+                candidate = self._visible(user, root, folder, name, team_id)
                 if candidate is None:
                     continue
                 is_dir = candidate.is_dir()
@@ -213,9 +231,9 @@ class Workspace:
                 })
         return sorted(entries, key=lambda entry: entry["path"])
 
-    def _visible(self, user: str | None, root: Path, folder: str, name: str) -> Path | None:
+    def _visible(self, user: str | None, root: Path, folder: str, name: str, team_id: str) -> Path | None:
         relative = (Path(folder) / name).relative_to(root).as_posix()
         try:
-            return self.path(user, relative)
+            return self.path(user, relative, team_id=team_id)
         except HTTPException:
             return None
